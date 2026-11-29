@@ -200,7 +200,12 @@ async def _build_sim_service_state(app: FastAPI):
 
     # 7. 图存储：注入假实现到 dependencies 注册表与 graph_tools 注册表
     try:
+        from backend.core.graph.config import GraphConfig
+
         gdb, gs = make_in_memory_graph_store("default")
+        # 补最小 graph 配置：/api/config/graph 与 /api/graph/config 需要读 database_path 等字段，
+        # 内存假实现的 config 默认 None 会导致 500
+        gdb.config = GraphConfig(database_path=os.path.join(tmpdir, "graph.db"))
         set_graph_dependencies(gs, agent_id="default")
         _deps._graph_databases["default"] = gdb
         _deps._graph_stores["default"] = gs
@@ -255,6 +260,13 @@ async def lifespan(app: FastAPI):
         app.state.services = service_state
         set_service_state(service_state)
         app.state._sim_tmpdir = _sim_tmpdir
+        # 模拟模式同样绑定主循环，保持与生产分支一致的广播调度语义
+        try:
+            from backend.core.plugins.manager import get_plugin_manager
+
+            get_plugin_manager().bind_main_loop(asyncio.get_running_loop())
+        except Exception as e:
+            logger.warning(f"模拟模式插件主事件循环绑定失败: {e}")
         # 模拟模式跳过 ReinitManager 和 ConfigWatcher（无真实配置文件监听需求）。
         # 显式置 None，让 API 端点 _get_reinit_manager 返回 None（503），
         # 避免依赖 getattr 的默认值语义。
@@ -271,11 +283,6 @@ async def lifespan(app: FastAPI):
 
         # shutdown：清理模拟资源
         logger.info("正在关闭CXHMS模拟服务...")
-        try:
-            if service_state.memory_manager:
-                service_state.memory_manager.shutdown()
-        except Exception:
-            pass
         # Phase 2: 关闭文档记忆管理器
         try:
             if service_state.document_memory_manager:
@@ -309,6 +316,12 @@ async def lifespan(app: FastAPI):
         try:
             if service_state.model_router:
                 await service_state.model_router.close()
+        except Exception:
+            pass
+        # B9: memory_manager 最后关闭（与生产 lifespan 顺序一致）
+        try:
+            if service_state.memory_manager:
+                service_state.memory_manager.shutdown()
         except Exception:
             pass
         try:
@@ -669,7 +682,7 @@ async def lifespan(app: FastAPI):
                 else:
                     summary_content += context_text
 
-                mm = get_memory_manager()
+                mm = getattr(service_state, "memory_manager", None)
                 if mm:
                     mm.write_memory(
                         content=summary_content,
@@ -724,11 +737,20 @@ async def lifespan(app: FastAPI):
     try:
         if context_manager and model_router:
             from backend.core.session.auto_summary import start_auto_summary
+
+            # 从配置读取阈值与检查间隔，未配置时回退到原默认值（不新增必填配置键）
+            _ctx_cfg = getattr(settings.config, "context", None)
+            _summary_threshold = getattr(_ctx_cfg, "summary_threshold", 20)
+            _check_interval = getattr(_ctx_cfg, "summary_check_interval_minutes", 10)
+            logger.info(
+                f"自动摘要任务配置: 检查间隔 {_check_interval} 分钟, "
+                f"触发阈值 {_summary_threshold} 条消息"
+            )
             await start_auto_summary(
                 context_manager=context_manager,
                 model_router=model_router,
-                check_interval_minutes=10,
-                summary_threshold=20,
+                check_interval_minutes=_check_interval,
+                summary_threshold=_summary_threshold,
             )
     except Exception as e:
         logger.warning(f"自动摘要任务启动失败: {e}")
@@ -777,6 +799,14 @@ async def lifespan(app: FastAPI):
 
     app.state.services = service_state
     set_service_state(service_state)
+
+    # 启动期绑定主事件循环：插件在工作线程广播时用 run_coroutine_threadsafe 回投本循环
+    try:
+        from backend.core.plugins.manager import get_plugin_manager
+
+        get_plugin_manager().bind_main_loop(asyncio.get_running_loop())
+    except Exception as e:
+        logger.warning(f"插件主事件循环绑定失败（工作线程首次广播可能被丢弃）: {e}")
 
     # 初始化 DistillationService（RADIX-Lite v1.3.0：合并到后端 8001）
     # rules-0 §三 try-except fallback：实例化失败不阻断主服务，distillation 端点返回 503
@@ -900,11 +930,8 @@ async def lifespan(app: FastAPI):
     if acp_manager:
         await acp_manager.stop()
 
-    if memory_manager:
-        memory_manager.shutdown()
-
-    # Phase 2: 关闭文档记忆管理器（需在 memory_manager.shutdown() 之后，
-    # 因为 DocumentMemoryManager 持有 memory_manager 引用但 close() 只关闭自身 SQLite 连接）
+    # B9: 先关闭依赖记忆管理器的组件，最后再关闭 memory_manager 本体
+    # （原顺序在 dependents 之前关闭连接池/向量存储，退出期仍可能被调用）
     if document_memory_manager:
         try:
             document_memory_manager.close()
@@ -949,6 +976,11 @@ async def lifespan(app: FastAPI):
         await plugin_mgr.shutdown()
     except Exception:
         pass
+
+    # B9: memory_manager 最后关闭——document/knowledge/backup/plugin 均已停止，
+    # 不再有组件会在连接池/向量存储关闭后调用记忆接口
+    if memory_manager:
+        memory_manager.shutdown()
 
     # 关闭模型路由器
     if model_router:

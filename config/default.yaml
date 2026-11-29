@@ -102,9 +102,10 @@ memory:
   max_memories: 10000
   default_importance: 3
   decay_enabled: true
-  decay_rate: 0.1
-  decay_interval_days: 7
   reactivation_boost: 0.2
+  # 情绪强度系数：get_intensity_for_decay = |polarity| * 本系数
+  # 契约 memory.json 对 emotion_score 只要求 >=0（无上限），默认系数 1.0 时值域为 [0,1]
+  emotion_intensity_scale: 1.0
   emotion_enabled: true
   vector_enabled: true
   vector_backend: weaviate
@@ -131,7 +132,7 @@ memory:
     vector_size: 1024
     schema_class: CXHMSMemory
     api_key: null
-  hybrid_search_enabled: false
+  hybrid_search_enabled: true
   archive_enabled: true
   dedup_threshold: 0.85
   archive_compression_enabled: true
@@ -140,7 +141,6 @@ context:
   max_context_length: 4000
   context_window: 10
   include_memories: true
-  max_memories_in_context: 5
   max_summaries_in_context: 10
 tools:
   enabled: true

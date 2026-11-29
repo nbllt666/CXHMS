@@ -109,6 +109,18 @@ async def create_node(request: NodeCreateRequest, graph: GraphDatabase = Depends
     return graph.nodes.create(node_data, agent_id=request.agent_id)
 
 
+@router.get("/nodes/search")
+async def search_nodes(
+    graph: GraphDatabase = Depends(_get_graph_database),
+    node_type: Optional[str] = None,
+    limit: int = Query(default=100, le=1000),
+    offset: int = Query(default=0, ge=0),
+    agent_id: str = Query("default"),
+):
+    result = graph.nodes.search(node_type=node_type, limit=limit, offset=offset, agent_id=agent_id)
+    return result
+
+
 @router.get("/nodes/{node_id}", response_model=Optional[GraphNode])
 async def get_node(node_id: str, agent_id: str = Query("default"), graph: GraphDatabase = Depends(_get_graph_database)):
     node = graph.nodes.get(node_id, agent_id=agent_id)
@@ -139,23 +151,17 @@ async def delete_node(node_id: str, cascade: bool = True, agent_id: str = Query(
 @router.post("/nodes/batch")
 async def batch_create_nodes(requests: List[NodeCreateRequest], graph: GraphDatabase = Depends(_get_graph_database)):
     nodes_data = [
-        NodeCreate(type=r.type, properties=r.properties, text_content=r.text_content, agent_id=r.agent_id)
+        NodeCreate(
+            type=r.type,
+            properties=r.properties,
+            text_content=r.text_content,
+            # 请求体未指定 agent 时归属图库实例所属 agent（默认图库仍为 default）
+            agent_id=r.agent_id if r.agent_id != "default" else graph.agent_id,
+        )
         for r in requests
     ]
-    nodes = graph.nodes.batch_create(nodes_data)
+    nodes = graph.nodes.batch_create(nodes_data, agent_id=graph.agent_id)
     return {"created": len(nodes), "nodes": nodes}
-
-
-@router.get("/nodes/search")
-async def search_nodes(
-    graph: GraphDatabase = Depends(_get_graph_database),
-    node_type: Optional[str] = None,
-    limit: int = Query(default=100, le=1000),
-    offset: int = Query(default=0, ge=0),
-    agent_id: str = Query("default"),
-):
-    result = graph.nodes.search(node_type=node_type, limit=limit, offset=offset, agent_id=agent_id)
-    return result
 
 
 @router.get("/nodes/{node_id}/neighbors")
@@ -191,6 +197,27 @@ async def create_edge(request: EdgeCreateRequest, graph: GraphDatabase = Depends
         raise HTTPException(status_code=400, detail=str(e))
 
 
+@router.get("/edges/search")
+async def search_edges(
+    graph: GraphDatabase = Depends(_get_graph_database),
+    relation_type: Optional[str] = None,
+    source_id: Optional[str] = None,
+    target_id: Optional[str] = None,
+    limit: int = Query(default=100, le=1000),
+    offset: int = Query(default=0, ge=0),
+    agent_id: str = Query("default"),
+):
+    result = graph.edges.search(
+        relation_type=relation_type,
+        source_id=source_id,
+        target_id=target_id,
+        limit=limit,
+        offset=offset,
+        agent_id=agent_id,
+    )
+    return result
+
+
 @router.get("/edges/{edge_id}", response_model=Optional[GraphEdge])
 async def get_edge(edge_id: str, agent_id: str = Query("default"), graph: GraphDatabase = Depends(_get_graph_database)):
     edge = graph.edges.get(edge_id, agent_id=agent_id)
@@ -216,27 +243,6 @@ async def update_edge(edge_id: str, request: EdgeUpdateRequest, agent_id: str = 
 async def delete_edge(edge_id: str, agent_id: str = Query("default"), graph: GraphDatabase = Depends(_get_graph_database)):
     graph.edges.delete(edge_id, agent_id=agent_id)
     return {"status": "ok", "message": f"边 {edge_id} 已删除"}
-
-
-@router.get("/edges/search")
-async def search_edges(
-    graph: GraphDatabase = Depends(_get_graph_database),
-    relation_type: Optional[str] = None,
-    source_id: Optional[str] = None,
-    target_id: Optional[str] = None,
-    limit: int = Query(default=100, le=1000),
-    offset: int = Query(default=0, ge=0),
-    agent_id: str = Query("default"),
-):
-    result = graph.edges.search(
-        relation_type=relation_type,
-        source_id=source_id,
-        target_id=target_id,
-        limit=limit,
-        offset=offset,
-        agent_id=agent_id,
-    )
-    return result
 
 
 @router.post("/traverse/bfs")

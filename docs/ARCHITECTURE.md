@@ -1,20 +1,20 @@
 # CXHMS 架构文档
 
-> **文档版本**: v3.0.0 | **最后更新**: 2026-07-17
+> **文档版本**: v3.0.0 | **最后更新**: 2026-11-29
 
 ## 系统概述
 
 CXHMS（CX-O History & Memory Service / 晨曦人格化记忆系统）是一个 AI 代理中间层服务，提供长期记忆存储、语义搜索、自动归档、多模型对话、ACP 协议通信、图数据库、CXFC 插件协议、工具调用以及 RADIX-Lite 管理 Agent 扩展（模板引擎 / 多模态管线 / 蒸馏服务 / 决策核心）功能。
 
-CXHMS 采用 AC 范式 v6 的模块化架构，业务模块区共 11 个模块（模块0 ~ 模块10），其中模块7-10 为 RADIX-Lite v1.2.0 新增子系统。三层契约版本 v1.2.0（13 schema + 13 .pyi + 5 config + 12 mock），通过 GN-004 交付前审查与 [V] 双重闸门闭合（2026-07-16）。
+CXHMS 采用 AC 范式 v6 的模块化架构，业务模块区共 12 个模块（模块0 ~ 模块11），其中模块7-10 为 RADIX-Lite v1.2.0 新增子系统，模块11 为独立知识库（v1.3.0）。三层契约版本 v1.3.1（17 schema + 14 .pyi + 6 config + 13 mock，2026-11-29），通过 GN-004 交付前审查与 [V] 双重闸门闭合。
 
 ---
 
 ## 一、整体架构
 
-### 1.1 模块全景图（11 模块）
+### 1.1 模块全景图（12 模块）
 
-CXHMS 按 AC 范式 v6 划分为 11 个业务模块，模块0-6 为主干服务，模块7-10 为 RADIX-Lite v1.2.0 新增子系统。
+CXHMS 按 AC 范式 v6 划分为 12 个业务模块，模块0-6 为主干服务，模块7-10 为 RADIX-Lite v1.2.0 新增子系统，模块11 为独立知识库（v1.3.0）。
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -80,13 +80,15 @@ CXHMS 按 AC 范式 v6 划分为 11 个业务模块，模块0-6 为主干服务�
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
+> ⚠️ **口径更正**：上图底部的「控制服务」层为历史设计记录——`backend/control_service.py` 在当前代码库中不存在，端口 8765 无服务监听；前端 `frontend/src/api/client.ts` 的 `startMainBackend` / `stopMainBackend` / `restartMainBackend` 已改为直接抛 `Control service removed`，仅保留 `controlClient` 与 `getControlServiceHealth()` 占位。当前架构现实为「单一 FastAPI 主服务（8001）+ RADIX-Lite 蒸馏子服务（8011）」。
+
 ### 1.3 服务端口表
 
 | 服务 | 端口 | 说明 |
 |------|------|------|
 | API 服务（FastAPI） | 8001 | 主服务，Swagger /docs · ReDoc /redoc |
 | 前端开发服务器 | 3000 | Vite dev server，代理转发至 8001 |
-| 控制服务 | 8765 | 独立进程，管理后端启停 |
+| 控制服务（未实现） | 8765 | 原规划为独立进程管理后端启停；`backend/control_service.py` 不存在，当前无服务监听 |
 | vLLM 主模型 | 8002 | gemma4-e4b 主对话模型 |
 | vLLM Embedding | 8101 | 嵌入模型（服务 id nomic-embed-text，权重 Qwen3-Embedding-0.6B） |
 | Weaviate HTTP | 8090 | 向量数据库 HTTP 接口 |
@@ -197,7 +199,7 @@ class Memory:
 
 ### 2.9 API 路由系统
 
-FastAPI 应用包含 17 个路由模块：chat · memory · context · tools · acp · admin · archive · service · agents · backup · websocket · memory_chat · stats · config · vector · graph · cxfc
+FastAPI 应用包含 19 个路由模块：chat · memory · context · tools · acp · admin · archive · service · agents · backup · websocket · memory_chat · stats · config · vector · graph · cxfc · knowledge · anythingllm
 
 **聊天流程**:
 1. 用户发送消息 → 获取 Agent 配置（系统提示词、模型、温度等）
@@ -241,13 +243,15 @@ class AgentConfig:
     distillation_enabled: bool  # 蒸馏功能开关
 ```
 
-### 2.11 控制服务（Control Service）
+### 2.11 控制服务（Control Service，未实现）
 
-**位置**: `backend/control_service.py`
+**位置**: 原设计为 `backend/control_service.py`（该文件当前不存在）
 
-**职责**: 独立 FastAPI 服务（端口 8765）、服务管理与监控、配置动态调整、性能指标收集
+**状态**: **未实现**。端口 8765 无服务监听；前端 `frontend/src/api/client.ts` 已停用启停方法（抛 `Control service removed`），仅保留 `controlClient` 与健康检查占位。
 
-> **注意**: 控制服务作为独立进程运行，不在主服务 `app.py` 的 lifespan 初始化序列中。它通过独立入口启动，与主服务生命周期解耦。
+**原设计职责（历史记录）**: 独立 FastAPI 服务（端口 8765）、服务管理与监控、配置动态调整、性能指标收集
+
+> **注意**: 控制服务原设计为独立进程运行，不在主服务 `app.py` 的 lifespan 初始化序列中。由于该服务未实现，当前后端启停通过 `python main.py` 与进程管理完成。
 
 **API 响应格式**: `APIResponse[T]` 泛型统一响应封装 · `PaginatedResponse[T]` 分页数据封装
 
@@ -560,13 +564,13 @@ v1.2.0 在 Memory Manager 新增 `write_with_decision` 方法，实现决策化�
 4. **决策核心初始化** — 加载 6 决策点 rubric，初始化审计日志
 5. **write_with_decision 钩子注册** — 在 MemoryManager 注册决策化写入方法，初始化 `rejected_content` 表（30 天保留）
 
-> **降级策略**: 模块间通过 try-except fallback 到 Mock（rules-0 §三），不硬依赖真实实现。RADIX-Lite 子系统不可用时自动降级到预生成 Mock（`public/pre_generated_mock/`，12 份）。
+> **降级策略**: 模块间通过 try-except fallback 到 Mock（rules-0 §三），不硬依赖真实实现。RADIX-Lite 子系统不可用时自动降级到预生成 Mock（`public/pre_generated_mock/`，13 份，含包 `__init__.py`）。
 
 ### 4.3 关闭顺序
 
 CXFCManager → GraphDatabase → AlarmManager → WebSocketManager(stop_cleanup_task) → ACPManager(stop) → MemoryManager → BackupManager → PluginManager → ModelRouter
 
-> **注意**：控制服务（Control Service，端口 8765）独立于 FastAPI lifespan 运行，不在上述初始化序列中。RADIX-Lite 蒸馏服务（端口 8011）随主服务 lifespan 关闭。
+> **注意**：控制服务（Control Service，端口 8765）**未实现**（`backend/control_service.py` 不存在，无服务监听），因此不在上述初始化/关闭序列中；RADIX-Lite 蒸馏服务（端口 8011）随主服务 lifespan 关闭。
 
 ---
 
@@ -960,7 +964,7 @@ acp:
 
 ### 13.1 三层契约版本
 
-当前三层契约版本：**v1.2.0**（2026-07-16）
+当前三层契约版本：**v1.3.1**（2026-11-29）
 
 | 版本 | 日期 | 变更内容 |
 |------|------|---------|
@@ -969,15 +973,17 @@ acp:
 | v1.0.2 | 2026-07-04 | jsonschema 严格化 |
 | v1.1.0 | 2026-07-14 | AnythingLLM 兼容层（2 schema + 1 .pyi）|
 | v1.2.0 | 2026-07-16 | RADIX-Lite 4 新模块契约（6 schema + 6 .pyi + 1 config + 6 Mock）|
+| v1.3.1 | 2026-11-29 | `memory.json` 的 `type` enum 扩为 5 值（新增 `diary` / `conversation_summary`），无新增资产 |
+| v1.3.0 | 2026-11-01 | 模块11 独立知识库契约（1 schema + 1 .pyi + 1 config + 1 Mock）|
 
-### 13.2 v1.2.0 契约清单
+### 13.2 v1.3.0 契约清单
 
 | 类型 | 数量 | 位置 |
 |------|------|------|
-| 数据契约（JSON Schema draft-07+） | 13 份 | `public/schema/` |
-| 接口契约（.pyi 存根） | 13 份 | `public/interface_stub/` |
-| 配置契约（JSON Schema） | 5 份 | `public/config_template/` |
-| 预生成 Mock | 12 份 | `public/pre_generated_mock/` |
+| 数据契约（JSON Schema draft-07+） | 17 份 | `public/schema/` |
+| 接口契约（.pyi 存根） | 14 份 | `public/interface_stub/` |
+| 配置契约（JSON Schema） | 6 份 | `public/config_template/` |
+| 预生成 Mock | 13 份（含包 `__init__.py`） | `public/pre_generated_mock/` |
 
 **v1.2.0 新增契约**:
 - 数据契约（6 份）: distillation_session · multimodal_artifact · template_registry · storage_decision · distillation_log · agent_config_v2
@@ -985,21 +991,29 @@ acp:
 - 配置契约（1 份）: radix_config.json（5 段）
 - 预生成 Mock（6 份）
 
+**v1.3.0 新增契约**:
+- 数据契约（1 份）: knowledge.json
+- 接口契约（1 份）: knowledge_service.pyi
+- 配置契约（1 份）: knowledge_config.json
+- 预生成 Mock（1 份）: mock_knowledge_service.py
+
 详见 [public/schema/CHANGELOG.md](../public/schema/CHANGELOG.md)。
 
 ---
 
 ## 十四、测试统计
 
+> **口径说明**：下表前 4 行与合计为 2026-07-17 历史统计；最近一次验证（2026-11-08，见 `AGENTS.md` §2.6 第 10 条）为 `tests/contract + tests/contracts + tests/units` **1093 passed / 0 skipped**、`tests/e2e` **50 passed / 12 skipped**、前端 vitest **325 passed（22 文件）**。
+
 | 套件 | 数量 | 位置 |
 |------|------|------|
-| 后端单元测试 | 753 passed | `tests/units/` + `tests/simulation/` |
-| RADIX-Lite 单元测试 | 262 passed | `tests/contract/` |
-| 接口契约测试 | 437 passed | `tests/contracts/` |
-| E2E 测试 | 37 passed | `tests/e2e/` |
-| 前端单元测试 | 19 文件 / 299 项 | `frontend/src/` |
+| 后端单元测试 | 753 passed（2026-07-17 历史） | `tests/units/` + `tests/simulation/` |
+| RADIX-Lite 单元测试 | 262 passed（2026-07-17 历史） | `tests/contract/` |
+| 接口契约测试 | 437 passed（2026-07-17 历史） | `tests/contracts/` |
+| E2E 测试 | 37 passed（2026-07-17 历史） | `tests/e2e/` |
+| 前端单元测试 | 22 文件 / 325 项（2026-11-08 验证） | `frontend/src/` |
 | Playwright E2E | 2 文件 | `frontend/e2e/` |
-| **合计** | **1489 passed** | — |
+| **合计** | **1489 passed（2026-07-17 历史口径）** | — |
 
 **测试执行**:
 ```bash
@@ -1083,4 +1097,4 @@ Agent A 发送消息 → 消息序列化（ACPMessageInfo → JSON，添加时�
 ---
 
 *文档版本: v3.0.0*
-*最后更新: 2026-07-17*
+*最后更新: 2026-11-29*

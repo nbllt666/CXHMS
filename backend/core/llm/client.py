@@ -644,9 +644,15 @@ class VLLMClient(LLMClient):
 
             # gemma4 流式模式把 tool_calls 作为 content 文本返回：
             # <|tool_call>call:calculator{expression:<|"|>25 * 15<|"|>}<tool_call|>
-            # 需要检测标签并解析为结构化 tool_calls
+            # 需要检测标签并解析为结构化 tool_calls。
+            # 标签可能跨 chunk 到达（如 "<|tool_" + "call>"），因此对缓冲区尾部做
+            # hold-back：只输出确定不可能是起始标签前缀的部分。
+            gemma_tc_start = "<|tool_call>"
+            gemma_tc_end = "<tool_call|>"
             content_buffer = ""
             in_tool_call = False
+            # 文本工具调用独立累加（append 自增），避免与结构化 tool_calls 的 index 冲突
+            gemma_tool_calls: List[Dict] = []
 
             client = httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=10.0), trust_env=False, verify=False)
             async with client:
@@ -674,30 +680,52 @@ class VLLMClient(LLMClient):
                                         yield {"type": "thinking", "content": reasoning_content}
                                     content = delta.get("content", "")
                                     if content and content != "<pad>":
-                                        # gemma4 流式 tool_call 文本检测
+                                        # gemma4 流式 tool_call 文本检测（含跨 chunk 标签）
                                         content_buffer += content
-                                        if "<|tool_call>" in content_buffer and not in_tool_call:
-                                            # 检测到 tool_call 开始标签
-                                            in_tool_call = True
-                                            # 提取标签前的正常 content（如果有）
-                                            before_tag = content_buffer.split("<|tool_call>")[0]
-                                            if before_tag:
-                                                yield {"type": "content", "content": before_tag}
-                                            content_buffer = "<|tool_call>" + content_buffer.split("<|tool_call>", 1)[1]
-                                        elif in_tool_call:
-                                            # 在 tool_call 内，继续缓冲
-                                            if "<tool_call|>" in content_buffer:
-                                                # 检测到结束标签，解析 tool_call
+                                        while content_buffer:
+                                            if in_tool_call:
+                                                end_idx = content_buffer.find(gemma_tc_end)
+                                                if end_idx == -1:
+                                                    break  # 等待结束标签的后续片段
+                                                call_text = content_buffer[
+                                                    : end_idx + len(gemma_tc_end)
+                                                ]
+                                                content_buffer = content_buffer[
+                                                    end_idx + len(gemma_tc_end) :
+                                                ]
                                                 in_tool_call = False
-                                                parsed_tc = self._parse_gemma4_tool_call(content_buffer)
+                                                parsed_tc = self._parse_gemma4_tool_call(call_text)
                                                 if parsed_tc:
-                                                    tool_calls_accumulator[0] = parsed_tc
-                                                content_buffer = ""
-                                            # 不 yield content，避免前端显示原始标签
-                                        else:
-                                            # 正常 content，直接 yield
-                                            yield {"type": "content", "content": content}
-                                            content_buffer = ""
+                                                    gemma_tool_calls.append(parsed_tc)
+                                                continue
+                                            start_idx = content_buffer.find(gemma_tc_start)
+                                            if start_idx != -1:
+                                                if start_idx > 0:
+                                                    yield {
+                                                        "type": "content",
+                                                        "content": content_buffer[:start_idx],
+                                                    }
+                                                content_buffer = content_buffer[
+                                                    start_idx + len(gemma_tc_start) :
+                                                ]
+                                                in_tool_call = True
+                                                continue
+                                            # 未出现完整起始标签：保留可能是标签前缀的尾部
+                                            hold = 0
+                                            max_hold = min(
+                                                len(gemma_tc_start) - 1, len(content_buffer)
+                                            )
+                                            for k in range(max_hold, 0, -1):
+                                                if content_buffer.endswith(gemma_tc_start[:k]):
+                                                    hold = k
+                                                    break
+                                            emit = content_buffer[: len(content_buffer) - hold]
+                                            if emit:
+                                                yield {"type": "content", "content": emit}
+                                            content_buffer = content_buffer[
+                                                len(content_buffer) - hold :
+                                            ]
+                                            break
                                     tool_calls = delta.get("tool_calls")
                                     if tool_calls:
                                         # 标准结构化 tool_calls（非 gemma4 文本格式）
@@ -724,12 +752,19 @@ class VLLMClient(LLMClient):
                                     continue
 
                     # 流结束后，处理 buffer 中残留的 content
-                    if content_buffer and not in_tool_call:
+                    if in_tool_call:
+                        # 缺少结束标签：丢弃未完成片段，避免原始标签泄漏到前端
+                        logger.warning("gemma4 tool_call 缺少结束标签，已丢弃未完成片段")
+                    elif content_buffer:
                         yield {"type": "content", "content": content_buffer}
 
-                    # yield 拼接完成的 tool_calls
-                    if tool_calls_accumulator:
-                        complete_tool_calls = [tool_calls_accumulator[i] for i in sorted(tool_calls_accumulator.keys())]
+                    # yield 拼接完成的 tool_calls（结构化 + gemma4 文本）
+                    if tool_calls_accumulator or gemma_tool_calls:
+                        complete_tool_calls = [
+                            tool_calls_accumulator[i]
+                            for i in sorted(tool_calls_accumulator.keys())
+                        ]
+                        complete_tool_calls.extend(gemma_tool_calls)
                         logger.debug(f"流式 tool_calls 拼接完成: {len(complete_tool_calls)} 个工具调用")
                         yield {"type": "tool_calls", "tool_calls": complete_tool_calls}
 

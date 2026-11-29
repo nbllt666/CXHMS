@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import socket
+import ssl
 import time
 import unicodedata
 from typing import Any, Dict, List, Optional
@@ -23,6 +24,9 @@ try:  # httpx 为可选依赖：仅联网检查路径需要
     import httpx
 except ImportError:  # pragma: no cover - 环境缺依赖时的降级路径
     httpx = None  # type: ignore[assignment]
+
+# 复用系统证书上下文：httpx 默认每次新建 Client 都会加载 certifi（本机约 7s）
+_SSL_CONTEXT = ssl.create_default_context()
 
 try:  # PyYAML 为可选依赖：缺失时退化为按行扫描 vector_backend
     import yaml
@@ -323,7 +327,10 @@ def _check_http_endpoint(
             break
         try:
             with httpx.Client(
-                timeout=deadline.timeout(timeout), follow_redirects=False
+                timeout=deadline.timeout(timeout),
+                follow_redirects=False,
+                trust_env=False,  # 本机服务不得走系统代理
+                verify=_SSL_CONTEXT,
             ) as client:
                 if method == "GET":
                     response = client.get(target)

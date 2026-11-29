@@ -494,6 +494,40 @@ async def get_service_config():
     return {"status": "success", "config": config}
 
 
+# GET 返回 models 时使用统一脱敏占位串（EnvConfig.mask_secrets）
+_MASKED_SECRET = "***MASKED***"
+
+
+def merge_models_config(
+    current_models: Dict[str, Any], incoming_models: Dict[str, Any]
+) -> Dict[str, Any]:
+    """字段级合并 models 配置，掩码值视为「未修改」。
+
+    D2: 前端把 GET 返回的脱敏配置原样回写时，占位串不得覆盖真实密钥；
+    未在入参中出现的字段同样保留现值（避免部分提交丢失配置）。
+
+    Args:
+        current_models: 现有 YAML 中的 models 段
+        incoming_models: 请求体中的 models 段
+
+    Returns:
+        合并后的 models 段（不修改入参）
+    """
+    merged_models: Dict[str, Any] = dict(current_models or {})
+    for name, model_cfg in (incoming_models or {}).items():
+        if not isinstance(model_cfg, dict):
+            merged_models[name] = model_cfg
+            continue
+        existing = (current_models or {}).get(name)
+        merged_cfg = dict(existing) if isinstance(existing, dict) else {}
+        for key, value in model_cfg.items():
+            if isinstance(value, str) and value == _MASKED_SECRET:
+                continue
+            merged_cfg[key] = value
+        merged_models[name] = merged_cfg
+    return merged_models
+
+
 @router.post("/service/config")
 async def update_service_config(request: Request, config: dict):
     """更新服务配置（可选自动触发组件重初始化）。
@@ -580,7 +614,11 @@ async def update_service_config(request: Request, config: dict):
                     current_config["memory"]["qdrant"]["vector_size"] = vector_cfg["vector_size"]
 
         if "models" in config:
-            current_config["models"] = config["models"]
+            # D2: GET 返回的 models 中密钥被脱敏为 ***MASKED***，前端会原样回写。
+            # 字段级合并：掩码值视为「未修改」保留现有真实值，避免整段覆盖丢 Key。
+            current_config["models"] = merge_models_config(
+                current_config.get("models") or {}, config.get("models") or {}
+            )
 
         if "model_defaults" in config:
             current_config["model_defaults"] = config["model_defaults"]

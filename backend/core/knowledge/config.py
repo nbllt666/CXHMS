@@ -18,6 +18,8 @@ import logging
 import os
 from typing import Any, Dict, Mapping
 
+from backend.core.paths import resolve_data_path
+
 try:
     import yaml
 except ImportError:  # pragma: no cover - requirements 保证 PyYAML 存在
@@ -124,12 +126,25 @@ _MINIMUMS: Dict[str, int] = {
 
 
 def resolve_project_path(path: str) -> str:
-    """把配置中的相对路径解析为锚定项目根的绝对路径。"""
+    """把配置中的相对路径解析为锚定项目根的绝对路径。
+
+    ``data`` 或 ``data/...`` 形式的相对路径按当前数据根解析
+    （见 :func:`backend.core.paths.data_dir`），其余相对路径锚定项目根。
+
+    Args:
+        path: 配置中的路径字符串（相对或绝对）
+
+    Returns:
+        规范化后的绝对路径
+    """
     text = str(path or "").strip()
     if not text:
         return _PROJECT_ROOT
     if os.path.isabs(text):
         return os.path.normpath(text)
+    normalized = text.replace("\\", "/")
+    if normalized == "data" or normalized.startswith("data/"):
+        return os.path.normpath(resolve_data_path(normalized))
     return os.path.normpath(os.path.join(_PROJECT_ROOT, text))
 
 

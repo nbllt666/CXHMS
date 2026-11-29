@@ -1,6 +1,6 @@
 # CXHMS 部署指南
 
-> **文档版本**: v3.0.0 | **最后更新**: 2026-07-17
+> **文档版本**: v3.0.0 | **最后更新**: 2026-11-29
 
 本指南覆盖 CXHMS（晨曦人格化记忆系统）在 v1.2.0 / RADIX-Lite 闭合后的完整部署流程，包括主服务、依赖服务、RADIX-Lite 4 子系统（蒸馏服务 / 多模态管线 / 模板引擎 / 决策核心）的部署与配置。所有配置项均以 `config/default.yaml` 为真相源。
 
@@ -389,7 +389,7 @@ database:
 |------|------|---------|
 | API 服务 | http://localhost:8001 | `server.port` |
 | 前端界面 | http://localhost:3000 | 前端开发服务器 |
-| 控制服务 | http://localhost:8765 | `backend/control_service.py` |
+| 控制服务（未实现） | ~~http://localhost:8765~~（无服务监听） | 无（`backend/control_service.py` 不存在） |
 | vLLM 主模型 | http://localhost:8002 | `models.main.host` |
 | vLLM Embedding | http://localhost:8101 | `models.embedding.host` |
 | Weaviate 向量库 | http://localhost:8090 | `memory.weaviate.port` |
@@ -397,7 +397,7 @@ database:
 | RADIX-Lite 蒸馏服务 | http://localhost:8011 | `radix_config.json` |
 | Ollama（可选） | http://localhost:11434 | `models.summary.host` |
 
-> **注意**：前端开发服务器（Vite，端口 3000）通过代理转发 `/api` 到 8001、`/control` 到 8765。生产环境构建为静态文件后由 Nginx 反向代理。
+> **注意**：前端开发服务器（Vite，端口 3000）通过代理转发 `/api` 到 8001。生产环境构建为静态文件后由 Nginx 反向代理。原 `/control` → 8765 代理无上游（控制服务未实现），部署时无需配置。
 
 ---
 
@@ -454,7 +454,7 @@ RADIX-Lite 子系统通过 `public/config_template/radix_config.json` 加载配�
 ### 开发环境
 
 ```bash
-# 启动后端（端口 8001 + 控制服务 8765）
+# 启动后端（端口 8001）
 python main.py
 
 # 启动前端（端口 3000）
@@ -467,13 +467,13 @@ cd frontend && npm run dev
 - API 文档 (Swagger): http://localhost:8001/docs
 - API 文档 (ReDoc): http://localhost:8001/redoc
 - 健康检查: http://localhost:8001/health
-- 控制服务: http://localhost:8765
+- 控制服务: 未实现（端口 8765 无服务监听）
 
-### 控制服务
+### 控制服务（未实现）
 
-控制服务（Control Service）作为独立服务运行在端口 **8765**，提供系统控制和管理接口。该服务随主服务自动启动，也可独立部署。
+> ⚠️ **未实现**：控制服务（Control Service，端口 8765）在当前代码库中无对应实现——`backend/control_service.py` 不存在，`main.py` 不启动该服务；前端 `frontend/src/api/client.ts` 的 `startMainBackend` / `stopMainBackend` / `restartMainBackend` 已改为抛 `Control service removed`。后端启停请直接使用 `python main.py` 与操作系统进程管理。
 
-控制服务功能：
+以下为历史设计记录（原设计的控制服务功能）：
 - 系统状态监控与管理
 - 运行时配置调整
 - 前端 `/control` 路径的请求由该服务处理
@@ -731,7 +731,7 @@ RUN useradd -m appuser && mkdir -p data logs && chown -R appuser:appuser /app
 # 切换到非 root 用户
 USER appuser
 
-# 暴露端口（API 8001 / 前端 3000 / 控制服务 8765 / RADIX-Lite 蒸馏服务 8011）
+# 暴露端口（API 8001 / 前端 3000 / RADIX-Lite 蒸馏服务 8011）
 EXPOSE 8001 3000 8765 8011
 
 # 健康检查
@@ -757,7 +757,7 @@ services:
     build: .
     ports:
       - "8001:8001"        # API 服务
-      - "8765:8765"        # 控制服务
+      - "8765:8765"        # 控制服务（未实现，可省略）
       - "8011:8011"        # RADIX-Lite 蒸馏服务
     volumes:
       - ./data:/app/data
@@ -928,7 +928,7 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
-    # 控制服务（端口 8765）
+    # 控制服务（端口 8765，未实现——该 location 无上游，保留为历史配置）
     location /control {
         proxy_pass http://localhost:8765;
         proxy_set_header Host $host;
@@ -950,7 +950,7 @@ server {
 
 > **注意**：
 > - Nginx 中 `/api` 代理到端口 **8001**，与 `default.yaml` 中 `server.port` 保持一致
-> - 前端开发服务器默认将 `/api` 代理到 `localhost:8001`，`/control` 代理到 `localhost:8765`
+> - 前端开发服务器默认将 `/api` 代理到 `localhost:8001`；原 `/control` → `localhost:8765` 因控制服务未实现而无上游，无需配置
 > - RADIX-Lite 蒸馏服务默认监听 `127.0.0.1:8011`，生产环境如需远程访问需修改 `radix_config.json` 中 `host` 为 `0.0.0.0` 并通过 Nginx 代理
 
 ### 4. 系统服务配置
@@ -1316,21 +1316,23 @@ sudo systemctl start cxhms
 
 ## 契约版本
 
-当前三层契约版本：**v1.2.0**（2026-07-16）
+当前三层契约版本：**v1.3.1**（2026-11-29）
 
 ### 契约清单
 
 | 契约类型 | 数量 | 位置 |
 |---------|------|------|
-| 数据契约（JSON Schema draft-07+） | 13 份 | `public/schema/` |
-| 接口契约（.pyi 存根） | 13 份 | `public/interface_stub/` |
-| 配置契约（JSON Schema） | 5 份 | `public/config_template/` |
-| 预生成 Mock | 12 份 | `public/pre_generated_mock/` |
+| 数据契约（JSON Schema draft-07+） | 17 份 | `public/schema/` |
+| 接口契约（.pyi 存根） | 14 份 | `public/interface_stub/` |
+| 配置契约（JSON Schema） | 6 份 | `public/config_template/` |
+| 预生成 Mock | 13 份（含包 `__init__.py`） | `public/pre_generated_mock/` |
 
-> v1.2.0 在 v1.1.0 基础上新增 6 schema + 6 .pyi + 1 config（`radix_config.json`）+ 6 Mock。
+> v1.2.0 在 v1.1.0 基础上新增 6 schema + 6 .pyi + 1 config（`radix_config.json`）+ 6 Mock；v1.3.0 在 v1.2.0 基础上新增 1 schema（`knowledge.json`）+ 1 .pyi（`knowledge_service.pyi`）+ 1 config（`knowledge_config.json`）+ 1 Mock（`mock_knowledge_service.py`）。
 
 ### 版本历史
 
+- **v1.3.1**（2026-11-29）：`memory.json` 的 `type` enum 扩为 5 值（新增 `diary` / `conversation_summary`），无新增资产
+- **v1.3.0**（2026-11-01）：模块11 独立知识库契约（1 schema + 1 .pyi + 1 config + 1 Mock）
 - **v1.2.0**（2026-07-16）：RADIX-Lite 4 新模块契约（6 schema + 6 .pyi + 1 config + 6 Mock）
 - v1.1.0（2026-07-14）：AnythingLLM 兼容层
 - v1.0.2（2026-07-04）：jsonschema 严格化
@@ -1378,4 +1380,4 @@ MIT License
 ---
 
 *文档版本: v3.0.0*
-*最后更新: 2026-07-17*
+*最后更新: 2026-11-29*

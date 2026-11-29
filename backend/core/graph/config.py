@@ -8,6 +8,8 @@ import logging
 from dataclasses import dataclass, field, replace
 from typing import Optional, Dict, Any
 
+from backend.core.paths import data_path, resolve_data_path
+
 
 @dataclass
 class WeaviateConfig:
@@ -30,7 +32,7 @@ class EmbeddingConfig:
 
 @dataclass
 class GraphConfig:
-    database_path: str = "data/graph.db"
+    database_path: str = data_path("graph.db")
     auto_create_schema: bool = True
     pool_size: int = 10
     timeout: int = 30
@@ -61,7 +63,7 @@ def get_graph_config(agent_id: Optional[str] = None) -> GraphConfig:
             if hasattr(unified, 'graph') and unified.graph.enabled:
                 gc = unified.graph
                 _config = GraphConfig(
-                    database_path=gc.db_path,
+                    database_path=resolve_data_path(gc.db_path),
                     auto_create_schema=gc.auto_create_schema,
                     pool_size=gc.pool_size,
                     timeout=gc.timeout,
@@ -90,13 +92,13 @@ def get_graph_config(agent_id: Optional[str] = None) -> GraphConfig:
     # 按助手情况：基于默认配置生成 per-agent db_path
     base = get_graph_config()
     safe_id = re.sub(r'[\\/:*?"<>|]', '_', agent_id)
-    per_agent_path = f"data/graph_{safe_id}.db"
+    per_agent_path = data_path(f"graph_{safe_id}.db")
     return replace(base, database_path=per_agent_path)
 
 
 def _load_config_from_env() -> GraphConfig:
     return GraphConfig(
-        database_path=os.getenv("GRAPH_DATABASE_PATH", "data/graph.db"),
+        database_path=resolve_data_path(os.getenv("GRAPH_DATABASE_PATH", "data/graph.db")),
         auto_create_schema=os.getenv("GRAPH_AUTO_CREATE", "true").lower() == "true",
         pool_size=int(os.getenv("GRAPH_POOL_SIZE", "10")),
         timeout=int(os.getenv("GRAPH_TIMEOUT", "30")),

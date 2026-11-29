@@ -24,6 +24,348 @@ from backend.core.memory.graph_store import (
     Relation,
 )
 
+# 内存实现没有 SQL LIMIT，需要整体取回再切片时用这个足够大的扫描上限
+_SCAN_LIMIT = 1_000_000
+
+
+class _InMemoryNodeManager:
+    """``NodeManager`` 的内存替身，方法签名与真实实现一致。
+
+    API 路由通过 ``graph.nodes.xxx`` 访问节点管理器，故内存图数据库必须暴露
+    同名属性；内部委托给 ``InMemoryGraphDatabase`` 的底层存储方法。
+    """
+
+    def __init__(self, db: "InMemoryGraphDatabase"):
+        self._db = db
+
+    def _agent_nodes(self, agent_id: Optional[str]) -> List[GraphNode]:
+        items = list(self._db.search_nodes(limit=_SCAN_LIMIT, agent_id=agent_id or "default").items)
+        if agent_id is None:
+            return items
+        return [n for n in items if getattr(n, "agent_id", agent_id) == agent_id]
+
+    def create(self, node_data, agent_id: str = "default") -> GraphNode:
+        return self._db.add_node(
+            node_type=node_data.type,
+            properties=dict(node_data.properties or {}),
+            text_content=node_data.text_content,
+            agent_id=agent_id,
+        )
+
+    def get(self, node_id: str, agent_id: str = "default") -> Optional[GraphNode]:
+        node = self._db.get_node(node_id, agent_id=agent_id)
+        if node is None:
+            return None
+        if getattr(node, "agent_id", agent_id) != agent_id:
+            return None
+        return node
+
+    def update(self, node_id: str, update_data, agent_id: str = "default") -> Optional[GraphNode]:
+        if self.get(node_id, agent_id) is None:
+            return None
+        return self._db.update_node(
+            node_id,
+            properties=update_data.properties,
+            type=update_data.type,
+            text_content=update_data.text_content,
+            agent_id=agent_id,
+        )
+
+    def delete(self, node_id: str, cascade: bool = True, agent_id: str = "default") -> bool:
+        return self._db.delete_node(node_id, cascade=cascade, agent_id=agent_id)
+
+    def batch_create(self, nodes_data, agent_id: str = "default") -> List[GraphNode]:
+        return [
+            self.create(node_data, agent_id=getattr(node_data, "agent_id", None) or agent_id)
+            for node_data in nodes_data
+        ]
+
+    def search(
+        self,
+        node_type: Optional[str] = None,
+        properties_filter: Optional[Dict[str, Any]] = None,
+        limit: int = 100,
+        offset: int = 0,
+        agent_id: str = "default",
+    ) -> SearchResult:
+        items = self._db.search_nodes(
+            node_type=node_type,
+            properties_filter=properties_filter,
+            limit=_SCAN_LIMIT,
+            agent_id=agent_id,
+        ).items
+        if agent_id is not None:
+            items = [n for n in items if getattr(n, "agent_id", agent_id) == agent_id]
+        total = len(items)
+        return SearchResult(items=items[offset:offset + limit], total=total, offset=offset, limit=limit)
+
+
+class _InMemoryEdgeManager:
+    """``EdgeManager`` 的内存替身，方法签名与真实实现一致。"""
+
+    def __init__(self, db: "InMemoryGraphDatabase"):
+        self._db = db
+
+    def create(self, edge_data, agent_id: str = "default") -> GraphEdge:
+        if self._db.get_node(edge_data.source_id, agent_id=agent_id) is None:
+            raise ValueError(f"源节点不存在: {edge_data.source_id}")
+        if self._db.get_node(edge_data.target_id, agent_id=agent_id) is None:
+            raise ValueError(f"目标节点不存在: {edge_data.target_id}")
+        return self._db.add_edge(
+            source_id=edge_data.source_id,
+            target_id=edge_data.target_id,
+            relation_type=edge_data.relation_type,
+            properties=dict(edge_data.properties or {}),
+            text_content=edge_data.text_content,
+            agent_id=agent_id,
+        )
+
+    def get(self, edge_id: str, agent_id: str = "default") -> Optional[GraphEdge]:
+        edge = self._db.get_edge(edge_id, agent_id=agent_id)
+        if edge is None:
+            return None
+        if getattr(edge, "agent_id", agent_id) != agent_id:
+            return None
+        return edge
+
+    def update(self, edge_id: str, update_data, agent_id: str = "default") -> Optional[GraphEdge]:
+        if self.get(edge_id, agent_id) is None:
+            return None
+        return self._db.update_edge(
+            edge_id,
+            properties=update_data.properties,
+            relation_type=update_data.relation_type,
+            text_content=update_data.text_content,
+            agent_id=agent_id,
+        )
+
+    def delete(self, edge_id: str, agent_id: str = "default") -> bool:
+        return self._db.delete_edge(edge_id, agent_id=agent_id)
+
+    def search(
+        self,
+        relation_type: Optional[str] = None,
+        source_id: Optional[str] = None,
+        target_id: Optional[str] = None,
+        properties_filter: Optional[Dict[str, Any]] = None,
+        limit: int = 100,
+        offset: int = 0,
+        agent_id: str = "default",
+    ) -> SearchResult:
+        items = self._db.search_edges(
+            relation_type=relation_type,
+            source_id=source_id,
+            target_id=target_id,
+            properties_filter=properties_filter,
+            limit=_SCAN_LIMIT,
+            agent_id=agent_id,
+        ).items
+        if agent_id is not None:
+            items = [e for e in items if getattr(e, "agent_id", agent_id) == agent_id]
+        total = len(items)
+        return SearchResult(items=items[offset:offset + limit], total=total, offset=offset, limit=limit)
+
+
+class _InMemoryTraversalManager:
+    """``TraversalManager`` 的内存替身（遍历 / PageRank / 社区发现）。
+
+    返回结构与真实实现保持一致；社区发现用「连通分量」作为确定性替身，
+    不引入随机 LPA 迭代，便于测试断言。
+    """
+
+    def __init__(self, db: "InMemoryGraphDatabase"):
+        self._db = db
+
+    def _nodes(self, agent_id: Optional[str]) -> List[GraphNode]:
+        items = list(self._db.search_nodes(limit=_SCAN_LIMIT, agent_id=agent_id or "default").items)
+        if agent_id is None:
+            return items
+        return [n for n in items if getattr(n, "agent_id", agent_id) == agent_id]
+
+    def _edges(self, agent_id: Optional[str]) -> List[GraphEdge]:
+        items = list(self._db.search_edges(limit=_SCAN_LIMIT, agent_id=agent_id or "default").items)
+        if agent_id is None:
+            return items
+        return [e for e in items if getattr(e, "agent_id", agent_id) == agent_id]
+
+    def get_neighbors(
+        self,
+        node_id: str,
+        max_depth: int = 1,
+        direction: str = "both",
+        agent_id: str = "default",
+    ) -> List[Tuple[GraphNode, List[GraphEdge]]]:
+        return self._db.get_neighbors(
+            node_id, max_depth=max_depth, direction=direction, agent_id=agent_id
+        )
+
+    def bfs_traverse(
+        self,
+        start_id: str,
+        max_depth: int = 10,
+        node_type_filter: Optional[str] = None,
+        agent_id: str = "default",
+    ) -> List[GraphNode]:
+        result: List[GraphNode] = []
+        visited = set()
+        queue = deque([(start_id, 0)])
+        while queue:
+            current_id, depth = queue.popleft()
+            if current_id in visited:
+                continue
+            visited.add(current_id)
+            node = self._db.get_node(current_id, agent_id=agent_id)
+            if node is not None and (node_type_filter is None or node.type == node_type_filter):
+                result.append(node)
+            if depth < max_depth:
+                for neighbor_id in self._db.get_neighbor_ids(current_id, "both", agent_id=agent_id):
+                    if neighbor_id not in visited:
+                        queue.append((neighbor_id, depth + 1))
+        return result
+
+    def dfs_traverse(
+        self,
+        start_id: str,
+        max_depth: int = 10,
+        node_type_filter: Optional[str] = None,
+        agent_id: str = "default",
+    ) -> List[GraphNode]:
+        result: List[GraphNode] = []
+        visited = set()
+
+        def dfs(node_id: str, depth: int) -> None:
+            if node_id in visited or depth > max_depth:
+                return
+            visited.add(node_id)
+            node = self._db.get_node(node_id, agent_id=agent_id)
+            if node is not None and (node_type_filter is None or node.type == node_type_filter):
+                result.append(node)
+            if depth < max_depth:
+                for neighbor_id in self._db.get_neighbor_ids(node_id, "both", agent_id=agent_id):
+                    if neighbor_id not in visited:
+                        dfs(neighbor_id, depth + 1)
+
+        dfs(start_id, 0)
+        return result
+
+    def shortest_path(
+        self,
+        start_id: str,
+        end_id: str,
+        max_length: int = 10,
+        agent_id: str = "default",
+    ) -> Optional[PathResult]:
+        return self._db.shortest_path(
+            start_id, end_id, max_length=max_length, agent_id=agent_id
+        )
+
+    def all_paths(
+        self,
+        start_id: str,
+        end_id: str,
+        max_length: int = 5,
+        agent_id: str = "default",
+    ) -> List[PathResult]:
+        return self._db.all_paths(start_id, end_id, max_length=max_length, agent_id=agent_id)
+
+    def pagerank(
+        self,
+        damping: float = 0.85,
+        max_iterations: int = 100,
+        tolerance: float = 1e-6,
+        agent_id: str = "default",
+    ) -> Dict[str, float]:
+        node_ids = [node.id for node in self._nodes(agent_id)]
+        n = len(node_ids)
+        if n == 0:
+            return {}
+
+        known = set(node_ids)
+        inlinks: Dict[str, set] = {node_id: set() for node_id in node_ids}
+        outlinks: Dict[str, int] = {node_id: 0 for node_id in node_ids}
+        for edge in self._edges(agent_id):
+            if edge.source_id in known and edge.target_id in known:
+                inlinks[edge.target_id].add(edge.source_id)
+                outlinks[edge.source_id] += 1
+
+        scores = {node_id: 1.0 / n for node_id in node_ids}
+        for _ in range(max_iterations):
+            new_scores: Dict[str, float] = {}
+            max_diff = 0.0
+            for node_id in node_ids:
+                rank_sum = sum(
+                    scores[predecessor] / outlinks[predecessor]
+                    for predecessor in inlinks[node_id]
+                    if outlinks[predecessor] > 0
+                )
+                new_scores[node_id] = (1 - damping) / n + damping * rank_sum
+                max_diff = max(max_diff, abs(new_scores[node_id] - scores[node_id]))
+            scores = new_scores
+            if max_diff < tolerance:
+                break
+        return scores
+
+    def get_important_nodes(self, limit: int = 10, agent_id: str = "default") -> List[Dict[str, Any]]:
+        scores = self.pagerank(agent_id=agent_id)
+        ordered = sorted(scores.items(), key=lambda item: (-item[1], item[0]))
+        results: List[Dict[str, Any]] = []
+        for node_id, score in ordered[:limit]:
+            node = self._db.get_node(node_id, agent_id=agent_id)
+            if node is not None:
+                results.append({"node": node, "pagerank": score})
+        return results
+
+    def community_detection(self, method: str = "lpa", agent_id: str = "default") -> Dict[int, List[str]]:
+        """以连通分量作为社区的确定性替身（``method`` 保留以对齐真实签名）。"""
+        node_ids = [node.id for node in self._nodes(agent_id)]
+        if not node_ids:
+            return {}
+
+        known = set(node_ids)
+        adjacency: Dict[str, set] = {node_id: set() for node_id in node_ids}
+        for edge in self._edges(agent_id):
+            if edge.source_id in known and edge.target_id in known:
+                adjacency[edge.source_id].add(edge.target_id)
+                adjacency[edge.target_id].add(edge.source_id)
+
+        communities: Dict[int, List[str]] = {}
+        visited = set()
+        for node_id in node_ids:
+            if node_id in visited:
+                continue
+            stack = [node_id]
+            visited.add(node_id)
+            members: List[str] = []
+            while stack:
+                current = stack.pop()
+                members.append(current)
+                for neighbor in sorted(adjacency[current]):
+                    if neighbor not in visited:
+                        visited.add(neighbor)
+                        stack.append(neighbor)
+            communities[len(communities)] = members
+        return communities
+
+    def get_community_stats(self, agent_id: str = "default") -> Dict[str, Any]:
+        communities = self.community_detection(agent_id=agent_id)
+        if not communities:
+            return {
+                "num_communities": 0,
+                "avg_community_size": 0.0,
+                "largest_community_size": 0,
+                "smallest_community_size": 0,
+                "communities": {},
+            }
+
+        sizes = [len(members) for members in communities.values()]
+        return {
+            "num_communities": len(communities),
+            "avg_community_size": sum(sizes) / len(sizes),
+            "largest_community_size": max(sizes),
+            "smallest_community_size": min(sizes),
+            "communities": communities,
+        }
+
 
 class InMemoryGraphDatabase:
     """轻量内存图数据库。
@@ -42,6 +384,10 @@ class InMemoryGraphDatabase:
         self._edges: Dict[str, GraphEdge] = {}
         self._lock = threading.Lock()
         self._closed = False
+        # 与真实 GraphDatabase 的属性面保持一致（API 路由直接访问这三个管理器）
+        self.nodes = _InMemoryNodeManager(self)
+        self.edges = _InMemoryEdgeManager(self)
+        self.traversal = _InMemoryTraversalManager(self)
 
     # ---------------- 生命周期 ----------------
     def initialize(self) -> None:

@@ -134,7 +134,9 @@ class SemanticSearch:
                 filter_conditions = []
                 if node_type:
                     filter_conditions.append(Filter.by_property("node_type").equal(node_type))
-                if agent_id and agent_id != "default":
+                # A5: 始终按 agent_id 过滤（default 也必须过滤），避免共享 collection
+                # 下把其他 agent 的节点当成本 agent 结果
+                if agent_id:
                     filter_conditions.append(Filter.by_property("agent_id").equal(agent_id))
 
                 filters = None
@@ -185,14 +187,17 @@ class SemanticSearch:
         results = []
 
         from backend.core.graph.database import get_database
-        db = get_database(self.config)
+        # A5: 必须按 agent_id 取库——注册表 key 与 per-agent 库文件都由它决定，
+        # 固定 default 会在非 default agent 下查到错的图库文件
+        db = get_database(self.config, agent_id=agent_id)
 
         sql = "SELECT * FROM nodes WHERE text_content IS NOT NULL"
         params = []
         if node_type:
             sql += " AND type = ?"
             params.append(node_type)
-        if agent_id and agent_id != "default":
+        # A5: 始终按 agent_id 过滤（default 也必须过滤），避免跨 agent 泄漏
+        if agent_id:
             sql += " AND agent_id = ?"
             params.append(agent_id)
 

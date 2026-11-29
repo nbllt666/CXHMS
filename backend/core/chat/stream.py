@@ -297,6 +297,16 @@ async def generate_chat_stream(
                 # 检查取消（流式过程中也可能被取消）
                 if is_cancelled and is_cancelled():
                     yield {"type": "cancelled", "timestamp": datetime.now().isoformat()}
+                    # B5: 取消分支以 return 正常退出，不会触发外层 except 的清理，
+                    # 必须在此主动 aclose 上游 vLLM 流，否则 stream_chat 的 finally
+                    # 不执行，HTTP 信号量泄漏（4 次取消后用户请求永久排队）。
+                    upstream = current_upstream
+                    current_upstream = None
+                    if upstream is not None:
+                        try:
+                            await upstream.aclose()
+                        except Exception as cleanup_err:
+                            logger.warning(f"取消时 aclose 上游 vLLM 流失败: {cleanup_err}")
                     # 更新状态后退出
                     state.accumulated_response = accumulated_response
                     state.full_thinking = full_thinking

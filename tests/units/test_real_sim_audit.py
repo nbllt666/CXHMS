@@ -515,6 +515,57 @@ def test_freeze_snapshot_copies_with_matching_hash(tmp_path):
     assert all(record.get("day") is not None for record in export["messages"])
 
 
+def test_freeze_snapshot_exports_context_json_messages(tmp_path):
+    """对话存放在 data/context/*.json（非 SQLite），冻结快照必须一并导出。"""
+    data_dir = tmp_path / "sandbox" / "data"
+    context_dir = data_dir / "context"
+    context_dir.mkdir(parents=True)
+    payload = {
+        "session": {
+            "id": "agent-default",
+            "created_at": "2026-01-01T09:00:00",
+            "updated_at": "2026-01-02T10:00:00",
+            "summary": "用户养了一只橘猫叫团子。",
+        },
+        "messages": [
+            {
+                "id": "m1",
+                "role": "user",
+                "content": "帮我记住：我养了一只橘猫叫团子",
+                "content_type": "text",
+                "created_at": "2026-01-01T09:00:01",
+            },
+            {
+                "id": "m2",
+                "role": "assistant",
+                "content": "记住了，团子是你的橘猫。",
+                "content_type": "text",
+                "created_at": "2026-01-01T09:00:02",
+            },
+        ],
+    }
+    (context_dir / "agent-default.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+    )
+
+    snapshot_dir = cycle_mod.freeze_snapshot(
+        str(data_dir), str(tmp_path / "snapshots"), 1, [1, 7]
+    )
+
+    with open(os.path.join(snapshot_dir, "export.json"), encoding="utf-8") as handle:
+        export = json.load(handle)
+    with open(os.path.join(snapshot_dir, "manifest.json"), encoding="utf-8") as handle:
+        manifest = json.load(handle)
+
+    assert len(export["messages"]) == 2
+    assert export["messages"][0]["source_db"] == "context/agent-default.json"
+    assert export["messages"][0]["session_id"] == "agent-default"
+    assert len(export["summaries"]) == 1
+    assert manifest["rows"]["messages"] == 2
+    assert len(manifest["context_files"]) == 1
+    assert os.path.isfile(os.path.join(snapshot_dir, "context", "agent-default.json"))
+
+
 def test_run_cycle_audit_writes_json_and_markdown(tmp_path):
     snapshot_dir = str(tmp_path / "cycle_2")
     _write_export(snapshot_dir, cycle=2, day_range=(366, 730))

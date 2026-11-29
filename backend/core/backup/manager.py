@@ -11,10 +11,31 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from backend.core.logging_config import get_contextual_logger
+from backend.core.paths import data_dir_overridden, data_path, resolve_data_path
 
 from .models import BackupInfo, BackupManifest, BackupStats, BackupStatus, BackupType, RestoreResult
 
 logger = get_contextual_logger(__name__)
+
+
+def _resolve_backup_dir(backup_dir: str) -> str:
+    """解析备份目录路径。
+
+    数据根被 ``CXHMS_DATA_DIR`` 覆盖时，相对备份目录收进数据根（沙盒隔离）；
+    未覆盖时保持既有相对路径 ``backups``，默认行为不变。
+
+    Args:
+        backup_dir: 构造参数中的备份目录
+
+    Returns:
+        解析后的备份目录路径
+    """
+    text = str(backup_dir or "").strip() or "backups"
+    if os.path.isabs(text):
+        return text
+    if data_dir_overridden():
+        return data_path(text)
+    return text
 
 
 class BackupManager:
@@ -24,8 +45,8 @@ class BackupManager:
     """
 
     def __init__(self, backup_dir: str = "backups", data_dir: str = "data", max_backups: int = 10):
-        self.backup_dir = Path(backup_dir)
-        self.data_dir = Path(data_dir)
+        self.backup_dir = Path(_resolve_backup_dir(backup_dir))
+        self.data_dir = Path(resolve_data_path(data_dir) or data_dir)
         self.max_backups = max_backups
         self._executor = ThreadPoolExecutor(max_workers=2)
 

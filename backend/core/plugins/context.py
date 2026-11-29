@@ -1,3 +1,5 @@
+import asyncio
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Optional
 
@@ -25,6 +27,10 @@ class PluginContext:
     _llm_client: Optional[Any] = field(default=None, repr=False)
     _tool_registry: Optional[Any] = field(default=None, repr=False)
     _ws_manager: Optional[Any] = field(default=None, repr=False)
+
+    # 主事件循环引用（WebSocket 连接所属的循环，惰性绑定，见 bind_main_loop）
+    _main_loop: Optional[Any] = field(default=None, repr=False)
+    _loop_lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def log_info(self, message: str):
         """记录信息日志"""
@@ -131,28 +137,82 @@ class PluginContext:
         """获取WebSocket管理器"""
         return self._ws_manager
 
+    @staticmethod
+    def _get_running_loop() -> Optional[Any]:
+        """获取当前线程正在运行的事件循环，无则返回 None"""
+        try:
+            return asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+
+    def bind_main_loop(self, loop: Optional[Any] = None) -> Optional[Any]:
+        """记录 WebSocket 连接所属的主事件循环引用（幂等且线程安全）
+
+        Args:
+            loop: 待记录的事件循环；为空时尝试取当前线程运行中的循环
+
+        Returns:
+            记录后的主事件循环引用（可能为 None）
+        """
+        if loop is None:
+            loop = self._get_running_loop()
+            if loop is None:
+                return self._main_loop
+
+        with self._loop_lock:
+            if self._main_loop is not loop:
+                self._main_loop = loop
+                logger.debug(f"[{self.plugin_id}] 已绑定主事件循环: {id(loop)}")
+        return self._main_loop
+
+    def _build_broadcast_coro(self, message: Dict[str, Any], channel: Optional[str]):
+        """构造广播协程（按是否指定频道分支）"""
+        if channel:
+            return self._ws_manager.broadcast_to_channel(channel, message)
+        return self._ws_manager.broadcast(message)
+
     def broadcast_message(self, message: Dict[str, Any], channel: str = None):
-        if self._ws_manager:
-            try:
-                import asyncio
+        """广播消息给所有客户端或指定频道客户端
 
-                try:
-                    loop = asyncio.get_running_loop()
-                except RuntimeError:
-                    loop = None
+        统一调度到主事件循环，禁止在工作线程中用 ``asyncio.run`` 驱动主循环创建的
+        WebSocket 连接（跨循环使用会触发 "attached to a different loop" 或消息静默丢失）。
 
-                if channel:
-                    if loop and loop.is_running():
-                        asyncio.ensure_future(self._ws_manager.broadcast_to_channel(channel, message))
-                    else:
-                        asyncio.run(self._ws_manager.broadcast_to_channel(channel, message))
-                else:
-                    if loop and loop.is_running():
-                        asyncio.ensure_future(self._ws_manager.broadcast(message))
-                    else:
-                        asyncio.run(self._ws_manager.broadcast(message))
-            except Exception as e:
-                self.log_error(f"广播消息失败: {e}")
+        调度策略：
+            1. 当前线程存在运行中的主事件循环 → ``ensure_future`` 就地调度
+            2. 否则已记录主循环且仍在运行 → ``run_coroutine_threadsafe`` 跨线程提交（不等待结果）
+            3. 均不可用 → 记录 warning 并丢弃本次广播
+
+        Args:
+            message: 待广播的消息体
+            channel: 目标频道，为空表示广播给所有客户端
+        """
+        if not self._ws_manager:
+            return
+
+        try:
+            running_loop = self._get_running_loop()
+            main_loop = self._main_loop
+
+            # 惰性绑定：当前线程有运行中的循环且尚未记录（或已记录的循环已停止）时绑定
+            if running_loop is not None and (main_loop is None or not main_loop.is_running()):
+                main_loop = self.bind_main_loop(running_loop)
+
+            if running_loop is not None and running_loop is main_loop:
+                asyncio.ensure_future(self._build_broadcast_coro(message, channel))
+                return
+
+            if main_loop is not None and main_loop.is_running():
+                # 不等待结果，避免阻塞插件同步回调
+                asyncio.run_coroutine_threadsafe(
+                    self._build_broadcast_coro(message, channel), main_loop
+                )
+                return
+
+            logger.warning(
+                f"[{self.plugin_id}] 主事件循环不可用，广播被丢弃: channel={channel}"
+            )
+        except Exception as e:
+            self.log_error(f"广播消息失败: {e}")
 
     # 配置API
     def get_config(self, key: str, default=None):

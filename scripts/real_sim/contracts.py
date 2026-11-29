@@ -24,6 +24,7 @@ class RealSimConfig:
     # 服务
     backend_base_url: str = "http://127.0.0.1:8001"
     llm_base_url: str = "http://127.0.0.1:8002"
+    llm_model: str = "gemma4-e4b"
     embedding_base_url: str = ""
     vector_host: str = "127.0.0.1"
     vector_port: int = 8090

@@ -633,7 +633,8 @@ async def test_milvus_search_degrades_when_created_at_missing():
         calls.append(list(kwargs["output_fields"]))
         if len(calls) == 1:
             raise RuntimeError("未知输出字段 created_at（模拟旧 schema）")
-        return [[{"id": 9, "distance": 0.1, "entity": {"content": "命中内容", "memory_id": 9}}]]
+        # COSINE 度量下 Milvus 的 distance 字段即相似度（越大越相似），故用 0.9 表示命中
+        return [[{"id": 9, "distance": 0.9, "entity": {"content": "命中内容", "memory_id": 9}}]]
 
     client = MagicMock()
     client.search.side_effect = _search

@@ -19,16 +19,36 @@ class SyncResult:
 
 
 class VectorStoreBase:
-    """向量存储基类"""
+    """向量存储基类
+
+    agent 隔离契约（2026-11-29 冻结）：所有读写方法统一携带 ``agent_id``，
+    作用域为「该 agent 的向量空间」。各 agent 的记忆表 id 独立自增，仅用
+    ``memory_id`` 作主键会让不同 agent 的同 id 向量互相覆盖，故实现方必须把
+    ``agent_id`` 落实为实际的隔离边界（per-agent collection 或等价机制）。
+    ``default`` 为默认 agent，须回退到历史集合，保证存量数据可读。
+    """
 
     def is_available(self) -> bool:
         """检查向量存储是否可用"""
         raise NotImplementedError
 
     async def add_memory_vector(
-        self, memory_id: int, content: str, embedding: List[float], metadata: Dict = None
+        self,
+        memory_id: int,
+        content: str,
+        embedding: List[float],
+        metadata: Dict = None,
+        agent_id: str = "default",
     ) -> bool:
-        """添加记忆向量"""
+        """添加记忆向量
+
+        Args:
+            memory_id: 记忆 ID（在 agent 作用域内唯一）
+            content: 记忆内容
+            embedding: 向量
+            metadata: 元数据
+            agent_id: 记忆所属 agent，用于隔离作用域
+        """
         raise NotImplementedError
 
     async def search_similar(
@@ -37,21 +57,27 @@ class VectorStoreBase:
         limit: int = 10,
         memory_type: str = None,
         min_score: float = 0.5,
-        agent_id: str = None,
+        agent_id: str = "default",
+        filters: Dict = None,
     ) -> List[Dict]:
-        """搜索相似向量"""
+        """搜索相似向量
+
+        Args:
+            agent_id: 检索作用域所属 agent（``None`` 视为 ``default``）
+            filters: 附加属性过滤（当前仅 Weaviate 消费，其余实现接受并忽略）
+        """
         raise NotImplementedError
 
-    async def delete_by_memory_id(self, memory_id: int) -> bool:
-        """根据记忆ID删除向量"""
+    async def delete_by_memory_id(self, memory_id: int, agent_id: str = "default") -> bool:
+        """根据记忆ID删除向量（限定 agent 作用域）"""
         raise NotImplementedError
 
-    async def get_vector_by_id(self, memory_id: int) -> Optional[Dict]:
-        """根据ID获取向量"""
+    async def get_vector_by_id(self, memory_id: int, agent_id: str = "default") -> Optional[Dict]:
+        """根据ID获取向量（限定 agent 作用域）"""
         raise NotImplementedError
 
-    async def check_exists(self, memory_id: int) -> bool:
-        """检查向量是否存在"""
+    async def check_exists(self, memory_id: int, agent_id: str = "default") -> bool:
+        """检查向量是否存在（限定 agent 作用域）"""
         raise NotImplementedError
 
     async def sync_with_sqlite(self, sqlite_manager, last_sync_time: str = None) -> SyncResult:
@@ -63,12 +89,12 @@ class VectorStoreBase:
         """
         raise NotImplementedError
 
-    def get_collection_info(self) -> Dict:
-        """获取集合信息"""
+    def get_collection_info(self, agent_id: str = "default") -> Dict:
+        """获取集合信息（限定 agent 作用域）"""
         raise NotImplementedError
 
-    def clear_collection(self) -> bool:
-        """清空集合"""
+    def clear_collection(self, agent_id: str = "default") -> bool:
+        """清空集合（限定 agent 作用域）"""
         raise NotImplementedError
 
     def close(self):
@@ -97,6 +123,8 @@ class QdrantVectorStore(VectorStoreBase):
 
         self._client = None
         self._lock = threading.Lock()
+        # 实例级集合名缓存：记录已确认存在的集合，避免每次写入都调用 get_collections
+        self._known_collections = set()
         self._initialize_client()
 
     def _initialize_client(self):
@@ -111,9 +139,44 @@ class QdrantVectorStore(VectorStoreBase):
             logger.warning("qdrant-client未安装，向量功能不可用")
             self._client = None
 
-    def _ensure_collection(self):
+    def _collection_name_for_agent(self, agent_id: str = "default") -> str:
+        """根据 agent_id 计算其作用域集合名
+
+        - ``default`` 或空 ``agent_id`` → ``self.collection_name``（历史集合，保证存量数据可读）
+        - 其他 agent → ``{self.collection_name}_{safe}``，实现 per-agent 物理隔离
+        - ``agent_id`` 中的非字母/数字/下划线字符统一替换为 ``_``；
+          若替换后的段首字符不是字母/下划线，则补 ``agent_`` 前缀
+          （避免集合名中出现以数字开头的段，与 SQLite 侧命名口径保持一致）
+
+        Args:
+            agent_id: 记忆所属 agent，``None``/空串视为 ``default``
+
+        Returns:
+            该 agent 的作用域集合名
+        """
+        if not agent_id or agent_id == "default":
+            return self.collection_name
+
+        import re
+
+        safe = re.sub(r"[^a-zA-Z0-9_]", "_", agent_id)
+        if not safe or not re.match(r"^[a-zA-Z_]", safe):
+            safe = f"agent_{safe}"
+        return f"{self.collection_name}_{safe}"
+
+    def _ensure_collection(self, agent_id: str = "default") -> bool:
+        """确保指定 agent 的作用域集合存在（不存在则创建）
+
+        Args:
+            agent_id: 记忆所属 agent，``default`` 对应历史集合
+
+        Returns:
+            True 表示集合可用（已存在或创建成功）；False 表示不可用或创建失败
+        """
         if not self._client:
-            return
+            return False
+
+        collection_name = self._collection_name_for_agent(agent_id)
 
         try:
             from qdrant_client.models import Distance, VectorParams
@@ -121,20 +184,55 @@ class QdrantVectorStore(VectorStoreBase):
             collections = self._client.get_collections().collections
             collection_names = [c.name for c in collections]
 
-            if self.collection_name not in collection_names:
+            if collection_name not in collection_names:
                 self._client.create_collection(
-                    collection_name=self.collection_name,
+                    collection_name=collection_name,
                     vectors_config=VectorParams(size=self.vector_size, distance=Distance.COSINE),
                 )
-                logger.info(f"创建Qdrant集合: {self.collection_name}")
+                logger.info(f"创建Qdrant集合: {collection_name} (agent_id={agent_id})")
+            return True
         except Exception as e:
-            logger.error(f"检查/创建集合失败: {e}")
+            logger.error(f"检查/创建集合失败 (agent_id={agent_id}): {e}")
+            return False
+
+    def _ensure_collection_for_agent(self, agent_id: str = "default") -> bool:
+        """按需为指定 agent 懒创建集合，并在实例内缓存已确认存在的集合名
+
+        缓存用于避免每次写入都调用 ``get_collections`` 做全量探测；
+        ``default`` 集合在初始化阶段已创建，命中缓存后直接返回。
+
+        Args:
+            agent_id: 记忆所属 agent
+
+        Returns:
+            True 表示集合可用；False 表示 Qdrant 不可用或创建失败
+        """
+        collection_name = self._collection_name_for_agent(agent_id)
+
+        known = getattr(self, "_known_collections", None)
+        if known is None:
+            known = set()
+            self._known_collections = known
+
+        if collection_name in known:
+            return True
+
+        if not self._ensure_collection(agent_id):
+            return False
+
+        known.add(collection_name)
+        return True
 
     def is_available(self) -> bool:
         return self._client is not None
 
     async def add_memory_vector(
-        self, memory_id: int, content: str, embedding: List[float], metadata: Dict = None
+        self,
+        memory_id: int,
+        content: str,
+        embedding: List[float],
+        metadata: Dict = None,
+        agent_id: str = "default",
     ):
         if not self._client:
             return False
@@ -149,6 +247,11 @@ class QdrantVectorStore(VectorStoreBase):
         try:
             from qdrant_client.models import PointStruct
 
+            # 非 default agent 走独立集合（懒创建）；default 复用历史集合，保持现有行为
+            if agent_id and agent_id != "default":
+                self._ensure_collection_for_agent(agent_id)
+            collection_name = self._collection_name_for_agent(agent_id)
+
             point = PointStruct(
                 id=memory_id,
                 vector=embedding,
@@ -157,10 +260,12 @@ class QdrantVectorStore(VectorStoreBase):
                     "memory_id": memory_id,
                     "created_at": datetime.now().isoformat(),
                     **(metadata or {}),
+                    # agent_id 放在 metadata 之后写入，保证 payload 中的 agent_id 与集合作用域一致
+                    "agent_id": agent_id or "default",
                 },
             )
-            self._client.upsert(collection_name=self.collection_name, points=[point])
-            logger.debug(f"向量已添加: memory_id={memory_id}")
+            self._client.upsert(collection_name=collection_name, points=[point])
+            logger.debug(f"向量已添加: memory_id={memory_id}, collection={collection_name}")
             return True
         except Exception as e:
             logger.error(f"添加向量失败: {e}")
@@ -172,7 +277,8 @@ class QdrantVectorStore(VectorStoreBase):
         limit: int = 10,
         memory_type: str = None,
         min_score: float = 0.5,
-        agent_id: str = None,
+        agent_id: str = "default",
+        filters: Dict = None,
     ) -> List[Dict]:
         if not self._client:
             return []
@@ -180,16 +286,15 @@ class QdrantVectorStore(VectorStoreBase):
         try:
             from qdrant_client.models import FieldCondition, Filter, MatchValue
 
-            # 构建过滤条件，支持 memory_type 和 agent_id 过滤（agent 隔离）
+            # 构建过滤条件：agent 隔离由集合边界承担，条件只保留 memory_type
             conditions = []
             if memory_type:
                 conditions.append(FieldCondition(key="type", match=MatchValue(value=memory_type)))
-            if agent_id and agent_id != "default":
-                conditions.append(FieldCondition(key="agent_id", match=MatchValue(value=agent_id)))
             search_filter = Filter(must=conditions) if conditions else None
 
+            collection_name = self._collection_name_for_agent(agent_id)
             results = self._client.search(
-                collection_name=self.collection_name,
+                collection_name=collection_name,
                 query_vector=query_embedding,
                 limit=limit,
                 query_filter=search_filter,
@@ -214,26 +319,28 @@ class QdrantVectorStore(VectorStoreBase):
             logger.error(f"向量搜索失败: {e}")
             return []
 
-    async def delete_by_memory_id(self, memory_id: int) -> bool:
+    async def delete_by_memory_id(self, memory_id: int, agent_id: str = "default") -> bool:
         if not self._client:
             return False
 
         try:
-            self._client.delete_points(collection_name=self.collection_name, points=[memory_id])
+            collection_name = self._collection_name_for_agent(agent_id)
+            self._client.delete_points(collection_name=collection_name, points=[memory_id])
             return True
         except Exception as e:
             logger.error(f"删除向量失败: {e}")
             return False
 
-    async def get_vector_by_id(self, memory_id: int) -> Optional[Dict]:
+    async def get_vector_by_id(self, memory_id: int, agent_id: str = "default") -> Optional[Dict]:
         if not self._client:
             return None
 
         try:
             from qdrant_client.models import FieldCondition, Filter, MatchValue
 
+            collection_name = self._collection_name_for_agent(agent_id)
             results = self._client.search(
-                collection_name=self.collection_name,
+                collection_name=collection_name,
                 query_vector=[0.0] * self.vector_size,
                 limit=1,
                 query_filter=Filter(
@@ -253,8 +360,8 @@ class QdrantVectorStore(VectorStoreBase):
             logger.error(f"获取向量失败: {e}")
             return None
 
-    async def check_exists(self, memory_id: int) -> bool:
-        result = await self.get_vector_by_id(memory_id)
+    async def check_exists(self, memory_id: int, agent_id: str = "default") -> bool:
+        result = await self.get_vector_by_id(memory_id, agent_id=agent_id)
         return result is not None
 
     async def sync_with_sqlite(self, sqlite_manager, last_sync_time: str = None) -> SyncResult:
@@ -347,30 +454,33 @@ class QdrantVectorStore(VectorStoreBase):
 
         return result
 
-    def get_collection_info(self) -> Dict:
+    def get_collection_info(self, agent_id: str = "default") -> Dict:
         if not self._client:
             return {"error": "Qdrant不可用"}
 
         try:
-            info = self._client.get_collection(self.collection_name)
+            collection_name = self._collection_name_for_agent(agent_id)
+            info = self._client.get_collection(collection_name)
             return {
                 "vectors_count": info.vectors_count,
                 "indexed_vectors_count": info.indexed_vectors_count,
                 "status": info.status,
-                "collection_name": self.collection_name,
+                "collection_name": collection_name,
+                "agent_id": agent_id,
             }
         except Exception as e:
             return {"error": str(e)}
 
-    def clear_collection(self) -> bool:
+    def clear_collection(self, agent_id: str = "default") -> bool:
         if not self._client:
             return False
 
         try:
             from qdrant_client.models import Filter
 
-            self._client.delete_points(collection_name=self.collection_name, points=Filter())
-            logger.info(f"集合已清空: {self.collection_name}")
+            collection_name = self._collection_name_for_agent(agent_id)
+            self._client.delete_points(collection_name=collection_name, points=Filter())
+            logger.info(f"集合已清空: {collection_name} (agent_id={agent_id})")
             return True
         except Exception as e:
             logger.error(f"清空集合失败: {e}")

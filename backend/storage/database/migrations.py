@@ -2,11 +2,16 @@ import asyncio
 import logging
 from typing import Any, Dict
 
+from backend.core.paths import data_path, resolve_data_path
+
 logger = logging.getLogger(__name__)
 
 
-async def run_migrations(db_path: str = "data/memories.db"):
+async def run_migrations(db_path: str = data_path("memories.db")):
     logger.info("开始执行数据库迁移...")
+
+    # 配置中的 "data/..." 路径跟随数据根（CXHMS_DATA_DIR），避免沙盒写入真实仓库
+    db_path = resolve_data_path(db_path)
 
     import aiosqlite
 

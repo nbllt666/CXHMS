@@ -207,11 +207,14 @@ async def create_backup(x_api_key: Optional[str] = Header(None)):
     import os
     import shutil
 
-    try:
-        data_dir = "data"
-        backup_dir = "data/backups"
+    from backend.core.paths import data_dir, data_path
 
-        if not os.path.exists(data_dir):
+    try:
+        # 备份源与目标均跟随数据根（CXHMS_DATA_DIR），避免沙盒写入真实仓库 data/
+        data_root = data_dir()
+        backup_dir = data_path("backups")
+
+        if not os.path.exists(data_root):
             raise HTTPException(status_code=400, detail="数据目录不存在")
 
         if not os.path.exists(backup_dir):
@@ -219,9 +222,9 @@ async def create_backup(x_api_key: Optional[str] = Header(None)):
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         backup_name = f"backup_{timestamp}"
-        backup_path = f"{backup_dir}/{backup_name}"
+        backup_path = os.path.join(backup_dir, backup_name)
 
-        shutil.make_archive(backup_path, "zip", data_dir)
+        shutil.make_archive(backup_path, "zip", data_root)
 
         logger.info(f"创建备份: {backup_path}.zip")
 

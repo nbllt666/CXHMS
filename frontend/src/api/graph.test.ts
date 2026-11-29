@@ -39,23 +39,31 @@ describe('graphApi', () => {
         'agent-1'
       );
       expect(result).toEqual(data);
-      expect(mocks.post).toHaveBeenCalledWith('/api/nodes', {
-        type: 'concept',
-        properties: { name: 'X' },
-        agent_id: 'agent-1',
-      });
+      expect(mocks.post).toHaveBeenCalledWith(
+        '/api/graph/nodes',
+        {
+          type: 'concept',
+          properties: { name: 'X' },
+          agent_id: 'agent-1',
+        },
+        { params: { agent_id: 'agent-1' } }
+      );
     });
 
     it('createNode defaults agent_id to "default"', async () => {
       mocks.post.mockResolvedValueOnce({ data: {} });
       await graphApi.createNode({ type: 'concept' });
-      expect(mocks.post).toHaveBeenCalledWith('/api/nodes', { type: 'concept', agent_id: 'default' });
+      expect(mocks.post).toHaveBeenCalledWith(
+        '/api/graph/nodes',
+        { type: 'concept', agent_id: 'default' },
+        { params: { agent_id: 'default' } }
+      );
     });
 
     it('getNodes → GET /api/nodes/search with params', async () => {
       mocks.get.mockResolvedValueOnce({ data: [] });
       await graphApi.getNodes({ node_type: 'concept', limit: 10 });
-      expect(mocks.get).toHaveBeenCalledWith('/api/nodes/search', {
+      expect(mocks.get).toHaveBeenCalledWith('/api/graph/nodes/search', {
         params: { node_type: 'concept', limit: 10 },
       });
     });
@@ -63,19 +71,23 @@ describe('graphApi', () => {
     it('getNode → GET /api/nodes/{id} with agent_id param', async () => {
       mocks.get.mockResolvedValueOnce({ data: { id: 'n1' } });
       await graphApi.getNode('n1', 'agent-1');
-      expect(mocks.get).toHaveBeenCalledWith('/api/nodes/n1', { params: { agent_id: 'agent-1' } });
+      expect(mocks.get).toHaveBeenCalledWith('/api/graph/nodes/n1', { params: { agent_id: 'agent-1' } });
     });
 
     it('updateNode → PUT /api/nodes/{id} with agent_id', async () => {
       mocks.put.mockResolvedValueOnce({ data: {} });
       await graphApi.updateNode('n1', { type: 'updated' }, 'agent-1');
-      expect(mocks.put).toHaveBeenCalledWith('/api/nodes/n1', { type: 'updated', agent_id: 'agent-1' });
+      expect(mocks.put).toHaveBeenCalledWith(
+        '/api/graph/nodes/n1',
+        { type: 'updated', agent_id: 'agent-1' },
+        { params: { agent_id: 'agent-1' } }
+      );
     });
 
     it('deleteNode → DELETE /api/nodes/{id} with cascade + agent_id', async () => {
       mocks.del.mockResolvedValueOnce({ data: {} });
       await graphApi.deleteNode('n1', true, 'agent-1');
-      expect(mocks.del).toHaveBeenCalledWith('/api/nodes/n1', {
+      expect(mocks.del).toHaveBeenCalledWith('/api/graph/nodes/n1', {
         params: { cascade: true, agent_id: 'agent-1' },
       });
     });
@@ -90,18 +102,22 @@ describe('graphApi', () => {
         'agent-1'
       );
       expect(result).toEqual(data);
-      expect(mocks.post).toHaveBeenCalledWith('/api/edges', {
-        source_id: 'n1',
-        target_id: 'n2',
-        relation_type: 'relates_to',
-        agent_id: 'agent-1',
-      });
+      expect(mocks.post).toHaveBeenCalledWith(
+        '/api/graph/edges',
+        {
+          source_id: 'n1',
+          target_id: 'n2',
+          relation_type: 'relates_to',
+          agent_id: 'agent-1',
+        },
+        { params: { agent_id: 'agent-1' } }
+      );
     });
 
     it('getEdges → GET /api/edges/search with params', async () => {
       mocks.get.mockResolvedValueOnce({ data: [] });
       await graphApi.getEdges({ relation_type: 'relates_to', limit: 5 });
-      expect(mocks.get).toHaveBeenCalledWith('/api/edges/search', {
+      expect(mocks.get).toHaveBeenCalledWith('/api/graph/edges/search', {
         params: { relation_type: 'relates_to', limit: 5 },
       });
     });
@@ -109,7 +125,7 @@ describe('graphApi', () => {
     it('deleteEdge → DELETE /api/edges/{id} with agent_id', async () => {
       mocks.del.mockResolvedValueOnce({ data: {} });
       await graphApi.deleteEdge('e1', 'agent-1');
-      expect(mocks.del).toHaveBeenCalledWith('/api/edges/e1', { params: { agent_id: 'agent-1' } });
+      expect(mocks.del).toHaveBeenCalledWith('/api/graph/edges/e1', { params: { agent_id: 'agent-1' } });
     });
   });
 
@@ -119,19 +135,19 @@ describe('graphApi', () => {
       mocks.post.mockResolvedValueOnce({ data });
       const result = await graphApi.traverseBFS({ start_id: 'n1', max_depth: 2 });
       expect(result).toEqual(data);
-      expect(mocks.post).toHaveBeenCalledWith('/api/traverse/bfs', { start_id: 'n1', max_depth: 2 });
+      expect(mocks.post).toHaveBeenCalledWith('/api/graph/traverse/bfs', { start_id: 'n1', max_depth: 2 });
     });
 
     it('traverseDFS → POST /api/traverse/dfs', async () => {
       mocks.post.mockResolvedValueOnce({ data: {} });
       await graphApi.traverseDFS({ start_id: 'n1' });
-      expect(mocks.post).toHaveBeenCalledWith('/api/traverse/dfs', { start_id: 'n1' });
+      expect(mocks.post).toHaveBeenCalledWith('/api/graph/traverse/dfs', { start_id: 'n1' });
     });
 
     it('getShortestPath → GET /api/paths/shortest with params', async () => {
       mocks.get.mockResolvedValueOnce({ data: { path: [] } });
       await graphApi.getShortestPath({ start_id: 'n1', end_id: 'n2' });
-      expect(mocks.get).toHaveBeenCalledWith('/api/paths/shortest', {
+      expect(mocks.get).toHaveBeenCalledWith('/api/graph/paths/shortest', {
         params: { start_id: 'n1', end_id: 'n2' },
       });
     });
@@ -139,13 +155,13 @@ describe('graphApi', () => {
     it('graphSemanticSearch → POST /api/semantic/search', async () => {
       mocks.post.mockResolvedValueOnce({ data: [] });
       await graphApi.graphSemanticSearch({ query: 'concept', limit: 5 });
-      expect(mocks.post).toHaveBeenCalledWith('/api/semantic/search', { query: 'concept', limit: 5 });
+      expect(mocks.post).toHaveBeenCalledWith('/api/graph/semantic/search', { query: 'concept', limit: 5 });
     });
 
     it('graphHybridSearch → POST /api/semantic/hybrid', async () => {
       mocks.post.mockResolvedValueOnce({ data: [] });
       await graphApi.graphHybridSearch({ query: 'x', limit: 10 });
-      expect(mocks.post).toHaveBeenCalledWith('/api/semantic/hybrid', { query: 'x', limit: 10 });
+      expect(mocks.post).toHaveBeenCalledWith('/api/graph/semantic/hybrid', { query: 'x', limit: 10 });
     });
   });
 
@@ -153,25 +169,25 @@ describe('graphApi', () => {
     it('getGraphStats → GET /api/stats with agent_id', async () => {
       mocks.get.mockResolvedValueOnce({ data: { nodes: 10, edges: 5 } });
       await graphApi.getGraphStats('agent-1');
-      expect(mocks.get).toHaveBeenCalledWith('/api/stats', { params: { agent_id: 'agent-1' } });
+      expect(mocks.get).toHaveBeenCalledWith('/api/graph/stats', { params: { agent_id: 'agent-1' } });
     });
 
     it('getGraphHealth → GET /api/health with agent_id', async () => {
       mocks.get.mockResolvedValueOnce({ data: { healthy: true } });
       await graphApi.getGraphHealth('agent-1');
-      expect(mocks.get).toHaveBeenCalledWith('/api/health', { params: { agent_id: 'agent-1' } });
+      expect(mocks.get).toHaveBeenCalledWith('/api/graph/health', { params: { agent_id: 'agent-1' } });
     });
 
     it('pageRank → GET /api/algorithm/pagerank', async () => {
       mocks.get.mockResolvedValueOnce({ data: {} });
       await graphApi.pageRank({ damping: 0.85 });
-      expect(mocks.get).toHaveBeenCalledWith('/api/algorithm/pagerank', { params: { damping: 0.85 } });
+      expect(mocks.get).toHaveBeenCalledWith('/api/graph/algorithm/pagerank', { params: { damping: 0.85 } });
     });
 
     it('exportGraph → GET /api/export/{format}', async () => {
       mocks.get.mockResolvedValueOnce({ data: {} });
       await graphApi.exportGraph('json', 'agent-1');
-      expect(mocks.get).toHaveBeenCalledWith('/api/export/json', { params: { agent_id: 'agent-1' } });
+      expect(mocks.get).toHaveBeenCalledWith('/api/graph/export/json', { params: { agent_id: 'agent-1' } });
     });
   });
 });

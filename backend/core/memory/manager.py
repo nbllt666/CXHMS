@@ -6,6 +6,7 @@ import sqlite3
 import threading
 import time
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -13,6 +14,7 @@ from pydantic import BaseModel
 
 from backend.core.exceptions import DatabaseError, MemoryOperationError, VectorStoreError
 from backend.core.logging_config import get_contextual_logger
+from backend.core.paths import data_path, project_root, resolve_data_path
 
 try:
     import orjson
@@ -34,6 +36,24 @@ except ImportError:
 
 
 logger = get_contextual_logger(__name__)
+
+
+def _content_equivalent(left: str, right: str) -> bool:
+    """判断两条记忆内容是否「完全等价」（去重护栏）。
+
+    向量相似度只说明语义相近，无法区分「同一件事的重复陈述」与「同一主题下
+    带新细节的记录」。因此只有归一化（去空白/标点）后**一字不差**才允许判重，
+    避免去重线程把带新信息的记忆静默删除。需要更宽松的语义去重时，应改由
+    ``memory.dedup_threshold`` 之上的人工审核流程处理，而不是自动硬删除。
+    """
+    import re
+
+    def _normalize(text: str) -> str:
+        return re.sub(r"[\s，。、；：！？,.;:!?（）()【】\[\]\"'“”‘’~～…—-]+", "", text or "")
+
+    normalized_left = _normalize(left)
+    normalized_right = _normalize(right)
+    return bool(normalized_left) and normalized_left == normalized_right
 
 
 # C2: 模块级共享 ThreadPoolExecutor（lazy init），避免每次 _run_async_sync 都新建/销毁线程池。
@@ -59,6 +79,69 @@ def _get_embedding_executor() -> concurrent.futures.ThreadPoolExecutor:
                     max_workers=4, thread_name_prefix="embedding"
                 )
     return _embedding_executor
+
+
+# rules-3 §一 数据契约校验（记忆写入入口试点）：
+# 契约文件只读，路径由项目根推导，禁止使用相对路径。
+_MEMORY_SCHEMA_PATH: Path = Path(project_root()) / "public" / "schema" / "memory.json"
+
+try:
+    from jsonschema import Draft7Validator
+except ImportError:  # pragma: no cover - 依赖缺失时降级为跳过校验
+    Draft7Validator = None
+
+
+@lru_cache(maxsize=4)
+def _load_memory_schema(schema_path: str) -> Optional[Dict[str, Any]]:
+    """加载并缓存记忆数据契约（只读，不修改 public/ 下任何文件）。
+
+    Args:
+        schema_path: 契约文件的绝对路径（作为缓存键，便于测试中替换路径）。
+
+    Returns:
+        schema 字典；依赖缺失、文件缺失或无法解析时返回 None（调用方跳过校验）。
+    """
+    if Draft7Validator is None:
+        logger.warning("jsonschema 未安装，记忆写入契约校验已跳过")
+        return None
+    try:
+        with open(schema_path, "r", encoding="utf-8") as fp:
+            return json.load(fp)
+    except FileNotFoundError:
+        logger.warning(f"记忆数据契约缺失，跳过 schema 校验: {schema_path}")
+        return None
+    except (OSError, ValueError) as exc:
+        logger.warning(f"记忆数据契约无法加载，跳过 schema 校验: {schema_path}, error={exc}")
+        return None
+
+
+def _validate_memory_payload(payload: Dict[str, Any]) -> None:
+    """按 public/schema/memory.json 校验「即将入库」的单条记忆字段集合。
+
+    仅校验调用方传入且契约声明的记忆字段（type/content/importance/tags/metadata 等），
+    不把 SQLite 内部衍生列（decay_params、reactivation_count、accessed_at 等）纳入校验对象；
+    ``id``（0 = 尚未持久化）与 ``created_at``（与入库值同源）属于契约必填项，由调用方补齐。
+
+    Args:
+        payload: 待入库的记忆字段字典。
+
+    Raises:
+        ValueError: 违反数据契约时抛出——rules-3 §一 要求「不符合契约的数据禁止入库」。
+    """
+    schema = _load_memory_schema(str(_MEMORY_SCHEMA_PATH))
+    if schema is None:
+        return
+
+    validator = Draft7Validator(schema)
+    # 排序保证「首个错误」在多错误场景下稳定可复现（按字段路径 + 消息）
+    errors = sorted(validator.iter_errors(payload), key=lambda e: (list(e.absolute_path), e.message))
+    if not errors:
+        return
+
+    first = errors[0]
+    field_path = ".".join(str(part) for part in first.absolute_path) or "<root>"
+    logger.error(f"记忆数据违反契约 public/schema/memory.json: 字段 {field_path} — {first.message}")
+    raise ValueError(f"记忆数据违反数据契约 memory.json: 字段 {field_path} — {first.message}")
 
 
 # RADIX-Lite Task 6: write_with_decision 返回结果（严格匹配 memory_manager_v2.pyi）
@@ -88,7 +171,7 @@ class MemoryManager:
         _hybrid_search: 混合搜索实例
     """
 
-    def __init__(self, db_path: str = "data/memories.db") -> None:
+    def __init__(self, db_path: str = data_path("memories.db")) -> None:
         """初始化记忆管理器
 
         Args:
@@ -98,7 +181,7 @@ class MemoryManager:
             按 db_path 实例化，每次构造返回独立实例（不再使用单例缓存），
             simulation 模式无需重置 ``_instance``。
         """
-        self.db_path = Path(db_path)
+        self.db_path = Path(resolve_data_path(db_path))
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
         self._lock = threading.Lock()
@@ -290,6 +373,24 @@ class MemoryManager:
             logger.warning(f"去重引擎初始化失败: {e}")
             self.deduplication_engine = None
 
+    def _get_reactivation_boost(self) -> float:
+        """读取 memory.reactivation_boost 配置（函数内 import 规避循环导入）"""
+        try:
+            from config.settings import settings
+
+            return float(getattr(settings.config.memory, "reactivation_boost", 0.2))
+        except Exception:
+            return 0.2
+
+    def _get_max_memories(self) -> int:
+        """读取 memory.max_memories 配置（函数内 import 规避循环导入）"""
+        try:
+            from config.settings import settings
+
+            return int(getattr(settings.config.memory, "max_memories", 10000))
+        except Exception:
+            return 10000
+
     def _run_async_sync(self, coro):
         """在同步方法中运行异步协程
 
@@ -383,6 +484,17 @@ class MemoryManager:
                             f"existing_id={existing_id}, similarity={similarity:.4f})"
                         )
                         return
+                    # 内容等价护栏：向量相似度高不等于信息等价（"语义相近但细节不同"
+                    # 的记忆不应被静默删除），仅当文本归一化后几乎一致时才判定重复。
+                    existing = self.get_memory(existing_id, agent_id=agent_id)
+                    existing_content = (existing or {}).get("content", "")
+                    if not _content_equivalent(content, existing_content):
+                        logger.info(
+                            f"后台去重跳过: memory_id={new_memory_id} 与 existing_id="
+                            f"{existing_id} 文本不等价（similarity={similarity:.4f}），"
+                            f"保留两条记忆"
+                        )
+                        return
                     logger.info(
                         f"后台去重命中: new_id={new_memory_id}, "
                         f"existing_id={existing_id}, similarity={similarity:.4f}, "
@@ -408,13 +520,21 @@ class MemoryManager:
             self._dedup_threads.add(thread)
         thread.start()
 
-    def _sync_vector_for_memory(self, memory_id: int, content: str, metadata: Dict = None) -> bool:
+    def _sync_vector_for_memory(
+        self,
+        memory_id: int,
+        content: str,
+        metadata: Dict = None,
+        agent_id: str = "default",
+    ) -> bool:
         """同步记忆到向量数据库
 
         Args:
             memory_id: 记忆ID
             content: 记忆内容
             metadata: 元数据
+            agent_id: Agent ID。各 agent 的记忆表 id 独立自增，必须带上 agent 维度，
+                否则共享 collection 的场景下不同 agent 的同 id 向量会互相覆盖。
 
         Returns:
             是否同步成功
@@ -435,8 +555,13 @@ class MemoryManager:
                         f"原因=embedding 为空（None 或空序列），未写入向量库"
                     )
                     return False
+                # 契约已冻结（2026-11-29）：所有向量后端统一接受 agent_id，不再做签名探测
                 return await self._vector_store.add_memory_vector(
-                    memory_id=memory_id, content=content, embedding=embedding, metadata=metadata
+                    memory_id=memory_id,
+                    content=content,
+                    embedding=embedding,
+                    metadata=metadata,
+                    agent_id=agent_id,
                 )
 
             result = self._run_async_sync(_sync())
@@ -553,38 +678,35 @@ class MemoryManager:
         self._cleanup_thread.start()
 
     def _cleanup_idle_connections(self):
-        idle_threshold = time.time() - 300
-        with self._lock:
-            idle_threads = []
-            for tid, conn_info in list(self._connection_pool.items()):
-                try:
-                    if isinstance(conn_info, dict):
-                        last_used = conn_info.get("last_used", 0)
-                        if last_used < idle_threshold:
-                            idle_threads.append(tid)
-                    elif isinstance(conn_info, sqlite3.Connection):
-                        last_used = getattr(conn_info, "_last_used", 0)
-                        if last_used < idle_threshold:
-                            idle_threads.append(tid)
-                except Exception as e:
-                    logger.warning(f"检查连接 {tid} 时出错: {e}")
-                    idle_threads.append(tid)
+        """回收连接池中的连接（A1：只回收「所属线程已退出」的连接）。
 
-            for tid in idle_threads:
+        连接池以 ``threading.get_ident()`` 为键，SQL 查询在 ``self._lock`` 之外执行；
+        若按 ``last_used`` 关闭其他存活线程的连接，会与该线程的 execute 竞争，
+        触发 sqlite C 层 use-after-free（Windows STATUS_ACCESS_VIOLATION）。
+        因此本方法不再按空闲时长回收，而是仅清理已退出线程遗留的连接。
+        """
+        live_thread_ids = {
+            thread.ident for thread in threading.enumerate() if thread.ident is not None
+        }
+        with self._lock:
+            dead_thread_ids = [
+                tid for tid in self._connection_pool if tid not in live_thread_ids
+            ]
+            for tid in dead_thread_ids:
                 try:
                     conn_info = self._connection_pool[tid]
                     if isinstance(conn_info, dict):
                         conn_info["connection"].close()
                     else:
                         conn_info.close()
-                    logger.debug(f"已清理空闲连接: {tid}")
+                    logger.debug(f"已清理已退出线程的连接: {tid}")
                 except Exception as e:
                     logger.warning(f"清理连接 {tid} 失败: {e}")
                 finally:
                     del self._connection_pool[tid]
 
-            if idle_threads:
-                logger.info(f"清理了 {len(idle_threads)} 个空闲连接")
+            if dead_thread_ids:
+                logger.info(f"清理了 {len(dead_thread_ids)} 个已退出线程的连接")
 
     def _check_vector_store_health(self):
         if self._vector_store and hasattr(self._vector_store, "is_available"):
@@ -615,7 +737,7 @@ class MemoryManager:
                 if backend == "chroma":
                     vector_store = create_vector_store(
                         backend=backend,
-                        db_path=config.get("db_path", "data/chroma_db"),
+                        db_path=config.get("db_path", data_path("chroma_db")),
                         collection_name=config.get("collection_name", "memory_vectors"),
                         vector_size=vector_size,
                         embedding_model=embedding_model,
@@ -623,7 +745,7 @@ class MemoryManager:
                 elif backend == "milvus_lite":
                     vector_store = create_vector_store(
                         backend=backend,
-                        db_path=config.get("milvus_db_path", "data/milvus_lite.db"),
+                        db_path=config.get("milvus_db_path", data_path("milvus_lite.db")),
                         vector_size=vector_size,
                         embedding_model=embedding_model,
                     )
@@ -715,6 +837,11 @@ class MemoryManager:
 
         # 超时仍未结束的 worker：跳过它们正在使用的连接，避免并发 close → C 层 use-after-free
         skip_ids = {t.ident for t in still_alive if t.ident is not None}
+        # B9: 清理线程 join 超时后同样必须跳过其连接，否则仍会被并发关闭
+        if self._cleanup_thread and self._cleanup_thread.is_alive():
+            if self._cleanup_thread.ident is not None:
+                skip_ids.add(self._cleanup_thread.ident)
+            logger.warning("记忆清理线程未在 5s 内结束，关闭连接池时将跳过其连接")
         self.close_all_connections(skip_thread_ids=skip_ids)
 
         if self._vector_store:
@@ -1078,7 +1205,7 @@ class MemoryManager:
 
         Args:
             content: 记忆内容
-            memory_type: 记忆类型（long_term, short_term, permanent）
+            memory_type: 记忆类型（long_term, short_term, permanent, diary, conversation_summary）
             importance: 重要性等级（1-5）
             tags: 标签列表
             metadata: 元数据
@@ -1091,8 +1218,29 @@ class MemoryManager:
             记忆ID
 
         Raises:
+            ValueError: 待入库字段违反数据契约（public/schema/memory.json）时抛出
             DatabaseError: 数据库操作失败
         """
+        # rules-3 §一：入库前按数据契约校验，违约数据禁止入库（不放宽、不静默降级）
+        now_iso = datetime.now().isoformat()
+        _validate_memory_payload(
+            {
+                "id": 0,  # 契约必填：0 表示尚未持久化（见 schema 字段描述）
+                "type": memory_type,
+                "content": content,
+                "importance": importance,
+                "tags": list(tags) if tags is not None else [],
+                "metadata": metadata if metadata is not None else {},
+                "permanent": permanent,
+                # emotion_score 由 emotion.get_intensity_for_decay 产出，已按配置系数
+                # （memory.emotion_intensity_scale）计算并 clamp 到 [0,1]，满足契约上限
+                "emotion_score": emotion_score,
+                "workspace_id": workspace_id,
+                "agent_id": agent_id,
+                "created_at": now_iso,  # 契约必填：与实际入库值同源
+            }
+        )
+
         # 确保Agent的记忆表存在
         self._ensure_agent_table(agent_id)
         table_name = self._get_table_name(agent_id)
@@ -1104,7 +1252,17 @@ class MemoryManager:
         cursor = conn.cursor()
 
         try:
-            now_iso = datetime.now().isoformat()
+            # 容量保护：达到 memory.max_memories 上限时拒绝写入并告警，
+            # 返回 None 而非抛异常，避免打断调用方的正常流程
+            max_memories = self._get_max_memories()
+            if max_memories > 0:
+                cursor.execute(f"SELECT COUNT(*) FROM {table_name} WHERE is_deleted = FALSE")
+                if cursor.fetchone()[0] >= max_memories:
+                    logger.warning(
+                        f"记忆数量已达上限 {max_memories}，拒绝写入: agent={agent_id}"
+                    )
+                    return None
+
             cursor.execute(
                 f"""
                 INSERT INTO {table_name} (
@@ -1162,7 +1320,7 @@ class MemoryManager:
                     "permanent": permanent,
                     "emotion_score": emotion_score,
                 }
-                self._sync_vector_for_memory(memory_id, content, vector_metadata)
+                self._sync_vector_for_memory(memory_id, content, vector_metadata, agent_id=agent_id)
             except Exception as vec_e:
                 logger.warning(f"向量同步失败，不影响主操作: memory_id={memory_id}, error={vec_e}")
 
@@ -1381,6 +1539,43 @@ class MemoryManager:
         except Exception as e:
             logger.error(f"搜索记忆失败: {e}", exc_info=True)
             return []
+
+    def count_memories(
+        self,
+        memory_type: Optional[str] = None,
+        workspace_id: str = "default",
+        agent_id: str = "default",
+    ) -> int:
+        """统计指定 agent/类型下的有效记忆条数（供列表分页返回真实 total）。
+
+        Args:
+            memory_type: 记忆类型过滤（None 表示全部）
+            workspace_id: 工作区ID
+            agent_id: Agent ID，指定记忆表
+
+        Returns:
+            未删除记忆条数；查询失败返回 0
+        """
+        table_name = self._get_table_name(agent_id)
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            conditions = ["workspace_id = ?", "is_deleted = FALSE"]
+            params: List[Any] = [workspace_id]
+            if memory_type:
+                conditions.append("memory_type = ?")
+                params.append(memory_type)
+            cursor.execute(
+                f"SELECT COUNT(*) FROM {table_name} WHERE {' AND '.join(conditions)}",
+                params,
+            )
+            row = cursor.fetchone()
+            return int(row[0]) if row else 0
+        except Exception as e:
+            logger.error(f"统计记忆条数失败: {e}", exc_info=True)
+            return 0
+        finally:
+            cursor.close()
 
     def update_memory(
         self,
@@ -1648,12 +1843,14 @@ class MemoryManager:
         vector_backend: str = "chroma",
         qdrant_host: str = "localhost",
         qdrant_port: int = 6333,
-        milvus_db_path: str = "data/milvus_lite.db",
-        db_path: str = "data/chroma_db",
+        milvus_db_path: str = data_path("milvus_lite.db"),
+        db_path: str = data_path("chroma_db"),
         collection_name: str = "memory_vectors",
         vector_size: int = 768,
         **kwargs,
     ):
+        db_path = resolve_data_path(db_path)
+        milvus_db_path = resolve_data_path(milvus_db_path)
         dimension = embedding_model.dimension if embedding_model else vector_size
 
         self._vector_store_config = {
@@ -1897,6 +2094,20 @@ class MemoryManager:
         except Exception as e:
             logger.error(f"获取永久记忆列表失败: {e}", exc_info=True)
             return []
+
+    def count_permanent_memories(self) -> int:
+        """统计永久记忆条数（供列表分页返回真实 total）。"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute("SELECT COUNT(*) FROM permanent_memories")
+            row = cursor.fetchone()
+            return int(row[0]) if row else 0
+        except Exception as e:
+            logger.error(f"统计永久记忆条数失败: {e}", exc_info=True)
+            return 0
+        finally:
+            cursor.close()
 
     def update_permanent_memory(
         self, memory_id: int, content: str = None, tags: List[str] = None, metadata: Dict = None
@@ -2299,10 +2510,10 @@ class MemoryManager:
         conn = self._get_connection()
         cursor = conn.cursor()
         try:
-            # SQLite julianday 计算日期差
+            # SQLite julianday 计算日期差（created_at 为本地墙钟时间，故 now 取 localtime 保证同口径）
             cursor.execute(
                 "DELETE FROM rejected_content "
-                "WHERE julianday('now') - julianday(created_at) > ?",
+                "WHERE julianday('now','localtime') - julianday(created_at) > ?",
                 (retention_days,),
             )
             deleted_count = cursor.rowcount
@@ -2365,7 +2576,7 @@ class MemoryManager:
                     SELECT
                         memories.*,
                         COALESCE(importance_score, importance * 1.0 / 5.0) AS _imp,
-                        MAX(COALESCE(julianday('now') - julianday(created_at), 0.0), 0.0) AS _days
+                        MAX(COALESCE(julianday('now','localtime') - julianday(created_at), 0.0), 0.0) AS _days
                     FROM memories
                     WHERE {where_clause}
                 )
@@ -2401,7 +2612,7 @@ class MemoryManager:
             logger.error(f"3D搜索失败: {e}", exc_info=True)
             rows = []
 
-        decay_calculator = DecayCalculator()
+        decay_calculator = DecayCalculator(reactivation_boost=self._get_reactivation_boost())
         scored_memories = []
 
         for row in rows:
@@ -2462,7 +2673,9 @@ class MemoryManager:
             memory = self._row_to_memory(row)
 
             reactivation_count = memory.get("reactivation_count", 0)
-            decay_calculator = DecayCalculator()
+            decay_calculator = DecayCalculator(
+                reactivation_boost=self._get_reactivation_boost()
+            )
             old_time_score = decay_calculator.calculate_time_score(memory, apply_reactivation=False)
 
             new_time_score = min(1.0, old_time_score * (1 + 0.2 * reactivation_count) + 0.1)
@@ -2634,7 +2847,9 @@ class MemoryManager:
         try:
             memories = self.search_memories(limit=10000, workspace_id=workspace_id)
 
-            decay_calculator = DecayCalculator()
+            decay_calculator = DecayCalculator(
+                reactivation_boost=self._get_reactivation_boost()
+            )
             total = len(memories)
             permanent_count = sum(1 for m in memories if m.get("permanent"))
 
@@ -2693,7 +2908,7 @@ class MemoryManager:
         )
         distribution = {row[0]: row[1] for row in cursor.fetchall()}
 
-        decay_calculator = DecayCalculator()
+        decay_calculator = DecayCalculator(reactivation_boost=self._get_reactivation_boost())
 
         cursor.execute(
             "SELECT * FROM memories WHERE is_deleted = FALSE AND workspace_id = ?", (workspace_id,)
@@ -2836,7 +3051,7 @@ class MemoryManager:
                 SELECT id FROM memories
                 WHERE memory_type = 'short_term'
                 AND is_deleted = FALSE
-                AND julianday('now') - julianday(created_at) > ?
+                AND julianday('now','localtime') - julianday(created_at) > ?
             """,
                 (days,),
             )
@@ -2945,7 +3160,7 @@ class MemoryManager:
                 FROM memories
                 WHERE is_deleted = FALSE
                 AND workspace_id = ?
-                AND julianday('now') - julianday(created_at) <= ?
+                AND julianday('now','localtime') - julianday(created_at) <= ?
                 GROUP BY date(created_at), memory_type
                 ORDER BY date DESC
             """,

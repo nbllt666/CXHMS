@@ -10,6 +10,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
+from backend.core.paths import data_path
+
 logger = logging.getLogger(__name__)
 
 
@@ -60,7 +62,7 @@ class Alarm:
 
 
 class AlarmManager:
-    def __init__(self, db_path: str = "data/alarms.db"):
+    def __init__(self, db_path: str = data_path("alarms.db")):
         self.db_path = db_path
         self._timers: Dict[str, threading.Timer] = {}
         self._lock = threading.Lock()

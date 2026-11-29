@@ -204,3 +204,108 @@ def test_c3_long_conversation_persist_under_threshold(context_manager):
     avg_ms = sum(elapsed) / len(elapsed)
     assert max_ms < 5.0, f"最大耗时 {max_ms:.2f}ms > 5ms"
     assert avg_ms < 2.0, f"平均耗时 {avg_ms:.2f}ms > 2ms"
+
+
+# --------------------------------------------------------------------------- #
+# B3/B4: 摘要索引口径与摘要上限
+# --------------------------------------------------------------------------- #
+
+
+def _live_messages(context_manager, sid):
+    """返回未删除消息（保持存储顺序）。"""
+    return [
+        m
+        for m in context_manager._store[sid]["messages"]
+        if not m.get("is_deleted", False)
+    ]
+
+
+def test_b3_summarizable_range_start_skips_all_summaries(context_manager):
+    """B3: 可摘要起点必须跳过整块 diary_summary，而不是第一篇的下一位置。
+
+    回归断言：修复前 ``start = i + 1``（i 为第一篇摘要位置），摘要篇数 ≥2 时
+    起点落在第 2..n 篇摘要上，旧摘要会被重复纳入可摘要区间。
+    """
+    sid = context_manager.create_session(title="B3 起点")
+    for i in range(6):
+        context_manager.add_message(sid, "user", f"u{i}")
+        context_manager.add_message(sid, "assistant", f"a{i}")
+
+    # 第一轮摘要：摘要 6 条原始消息
+    assert context_manager.replace_messages_with_summary(sid, ["摘要1"], 6) is True
+    # 第二轮摘要：摘要 2 条原始消息（active 索引 1..2）
+    assert context_manager.replace_messages_with_summary(sid, ["摘要2"], 3) is True
+
+    live = _live_messages(context_manager, sid)
+    summary_count = sum(1 for m in live if m.get("content_type") == "diary_summary")
+    assert summary_count == 2
+
+    rng = context_manager.get_summarizable_range(sid)
+    assert rng["start"] == 2, f"start 应跳过 2 篇摘要，实际 {rng['start']}"
+    assert rng["total"] == len(live)
+
+
+def test_b3_second_replacement_does_not_over_delete(context_manager):
+    """B3: 第二轮摘要不得多删「已有摘要篇数」条未摘要消息。"""
+    sid = context_manager.create_session(title="B3 删除口径")
+    for i in range(10):
+        context_manager.add_message(sid, "user", f"u{i}")
+        context_manager.add_message(sid, "assistant", f"a{i}")
+
+    # 第一轮：删除 6 条非摘要消息，插入 1 篇摘要
+    assert context_manager.replace_messages_with_summary(sid, ["摘要1"], 6) is True
+    rng = context_manager.get_summarizable_range(sid)
+    assert rng["start"] == 1
+    assert rng["total"] == 15  # 1 篇摘要 + 14 条原始消息
+
+    # 第二轮：边界 active=5（含 1 篇摘要）→ 只应删除 4 条原始消息
+    assert context_manager.replace_messages_with_summary(sid, ["摘要2"], 5) is True
+
+    live = _live_messages(context_manager, sid)
+    non_summary = [m for m in live if m.get("content_type") != "diary_summary"]
+    assert len(non_summary) == 10, f"应剩余 10 条原始消息，实际 {len(non_summary)}"
+    assert non_summary[0]["content"] == "u5"  # 累计摘要掉 u0..u4（4 条本轮 + 6 条首轮）
+    assert context_manager._store[sid]["session"]["summarized_up_to"] == 10
+
+
+def test_b4_excess_summaries_clamped_without_index_error(context_manager):
+    """B4: 新摘要篇数超过上限且无旧摘要时不得 IndexError，且先校验后删除。
+
+    回归断言：修复前 ``excess = len(existing)+len(new)-max`` 未与 ``len(existing)``
+    取 min，``existing=[]`` 时访问 ``existing_summaries[0]`` 抛 IndexError，
+    且此前已把原始消息标记删除，留下半删除状态。
+    """
+    from config.settings import settings
+
+    max_summaries = settings.config.context.max_summaries_in_context
+
+    sid = context_manager.create_session(title="B4 上限")
+    for i in range(3):
+        context_manager.add_message(sid, "user", f"m{i}")
+
+    # 12 篇新摘要、无旧摘要、边界 0（不删除任何消息）
+    ok = context_manager.replace_messages_with_summary(
+        sid, [f"新摘要{i}" for i in range(12)], 0
+    )
+    assert ok is True
+
+    live = _live_messages(context_manager, sid)
+    summary_count = sum(1 for m in live if m.get("content_type") == "diary_summary")
+    assert summary_count == min(12, max(0, max_summaries))
+    # 边界为 0：原始消息未被删除（先校验后变更，异常不再留下半删除状态）
+    assert sum(1 for m in live if m.get("content_type") != "diary_summary") == 3
+
+
+def test_b3_get_messages_range_is_exact_for_long_sessions(context_manager):
+    """F-2: 超过 1000 条活跃消息时，区间读取不得因 limit 截断而偏移。"""
+    sid = context_manager.create_session(title="长会话区间")
+    for i in range(1205):
+        context_manager.add_message(sid, "user", f"m{i}")
+
+    chunk = context_manager.get_messages_range(sid, 5, 15)
+    assert [m["content"] for m in chunk] == [f"m{i}" for i in range(5, 15)]
+
+    rng = context_manager.get_summarizable_range(sid)
+    tail = context_manager.get_messages_range(sid, rng["start"], rng["end"])
+    # 最后一条是未回复的 user 消息 → end 排除它，区间末尾为 m1203
+    assert tail[-1]["content"] == "m1203"

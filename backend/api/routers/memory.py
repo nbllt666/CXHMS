@@ -1,7 +1,7 @@
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field, field_validator
 
 from backend.core.exceptions import MemoryOperationError
 from backend.core.logging_config import get_contextual_logger
@@ -16,12 +16,20 @@ class MemoryCreateRequest(BaseModel):
 
     content: str
     type: str = "long_term"
-    importance: int = 3
+    importance: int = Field(default=3, ge=1, le=5)
     tags: List[str] = []
     metadata: Dict = {}
     permanent: bool = False
     workspace_id: str = "default"
     agent_id: str = "default"
+
+    @field_validator("content")
+    @classmethod
+    def _content_not_blank(cls, v: str) -> str:
+        """空白内容无法构成记忆，直接拒绝"""
+        if not v or not v.strip():
+            raise ValueError("content 不能为空")
+        return v
 
 
 class MemoryUpdateRequest(BaseModel):
@@ -48,6 +56,15 @@ class MemorySearchRequest(BaseModel):
     workspace_id: str = "default"
     agent_id: str = "default"
 
+    @field_validator("limit")
+    @classmethod
+    def _clamp_limit(cls, v: int) -> int:
+        """限制单次返回条数，避免超大 limit 拖垮查询。
+
+        D3: 搜索页需要覆盖常见关键词的全部匹配，上限放宽到 500（列表接口仍为 100）。
+        """
+        return max(1, min(v, 500))
+
 
 class PermanentMemoryCreateRequest(BaseModel):
     content: str
@@ -55,6 +72,14 @@ class PermanentMemoryCreateRequest(BaseModel):
     metadata: Dict = {}
     emotion_score: float = 0.0
     source: str = "user"
+
+    @field_validator("content")
+    @classmethod
+    def _content_not_blank(cls, v: str) -> str:
+        """空白内容无法构成永久记忆，直接拒绝"""
+        if not v or not v.strip():
+            raise ValueError("content 不能为空")
+        return v
 
 
 class PermanentMemoryUpdateRequest(BaseModel):
@@ -111,6 +136,7 @@ async def list_memories(
     from backend.dependencies import get_memory_manager
 
     actual_type = type or memory_type
+    limit = max(1, min(limit, 100))  # 夹到 1-100，避免超大 limit
 
     try:
         memory_mgr = get_memory_manager()
@@ -140,7 +166,7 @@ async def list_memories(
             return {
                 "status": "success",
                 "memories": normalized_memories,
-                "total": len(normalized_memories),
+                "total": memory_mgr.count_permanent_memories(),
             }
 
         # 普通记忆查询
@@ -151,7 +177,15 @@ async def list_memories(
             workspace_id=workspace_id,
             agent_id=agent_id,
         )
-        return {"status": "success", "memories": memories, "total": len(memories)}
+        return {
+            "status": "success",
+            "memories": memories,
+            "total": memory_mgr.count_memories(
+                memory_type=actual_type,
+                workspace_id=workspace_id,
+                agent_id=agent_id,
+            ),
+        }
     except MemoryOperationError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -254,68 +288,6 @@ async def search_by_tag_endpoint(
         )
 
         return {"status": "success", "memories": memories, "count": len(memories)}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.get("/memories/{memory_id}")
-async def get_memory(memory_id: int, agent_id: str = "default"):
-    from backend.dependencies import get_memory_manager
-
-    try:
-        memory_mgr = get_memory_manager()
-        memory = memory_mgr.get_memory(memory_id, agent_id=agent_id)
-
-        if not memory:
-            raise HTTPException(status_code=404, detail="记忆不存在")
-
-        return {"status": "success", "memory": memory}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.put("/memories/{memory_id}")
-async def update_memory(memory_id: int, request: MemoryUpdateRequest):
-    from backend.dependencies import get_memory_manager
-
-    try:
-        memory_mgr = get_memory_manager()
-        success = memory_mgr.update_memory(
-            memory_id=memory_id,
-            new_content=request.content,
-            new_importance=request.importance,
-            new_tags=request.tags,
-            new_metadata=request.metadata,
-            agent_id=request.agent_id,
-        )
-
-        if not success:
-            raise HTTPException(status_code=404, detail="记忆不存在或更新失败")
-
-        return {"status": "success", "message": "记忆更新成功"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.delete("/memories/{memory_id}")
-async def delete_memory(memory_id: int, soft_delete: bool = True, agent_id: str = "default"):
-    """删除记忆（默认软删除）"""
-    from backend.dependencies import get_memory_manager
-
-    try:
-        memory_mgr = get_memory_manager()
-        success = memory_mgr.delete_memory(memory_id, soft_delete=soft_delete, agent_id=agent_id)
-
-        if not success:
-            raise HTTPException(status_code=404, detail="记忆不存在")
-
-        return {"status": "success", "message": "记忆删除成功"}
-    except HTTPException:
-        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -465,15 +437,16 @@ async def delete_permanent_memory(memory_id: int):
 async def search_memories_3d(
     query: str = None,
     memory_type: str = None,
-    tags: List[str] = [],
+    tags: List[str] = Query(default=[]),
     limit: int = 10,
-    weights: List[float] = [0.35, 0.25, 0.4],
+    weights: List[float] = Query(default=[0.35, 0.25, 0.4]),
     workspace_id: str = "default",
 ):
     from backend.dependencies import get_memory_manager
 
     try:
         memory_mgr = get_memory_manager()
+        limit = max(1, min(limit, 100))  # 夹到 1-100，避免超大 limit
 
         if len(weights) != 3:
             raise HTTPException(status_code=400, detail="权重必须包含3个值")
@@ -915,6 +888,12 @@ class SemanticSearchRequest(BaseModel):
     workspace_id: str = "default"
     agent_id: str = "default"
 
+    @field_validator("limit")
+    @classmethod
+    def _clamp_limit(cls, v: int) -> int:
+        """限制单次返回条数，避免超大 limit 拖垮向量检索"""
+        return max(1, min(v, 100))
+
 
 @router.post("/memories/semantic-search")
 async def semantic_search(request: SemanticSearchRequest):
@@ -1007,4 +986,68 @@ async def get_vector_status():
         return {"status": "success", "data": result}
     except Exception as e:
         logger.error(f"获取向量状态失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# 注意：以下 /memories/{memory_id} 动态路由必须放在所有静态 /memories/xxx 路由之后，
+# 否则 "permanent"、"decay-stats" 等静态路径会被当作 memory_id 解析而返回 422。
+@router.get("/memories/{memory_id}")
+async def get_memory(memory_id: int, agent_id: str = "default"):
+    from backend.dependencies import get_memory_manager
+
+    try:
+        memory_mgr = get_memory_manager()
+        memory = memory_mgr.get_memory(memory_id, agent_id=agent_id)
+
+        if not memory:
+            raise HTTPException(status_code=404, detail="记忆不存在")
+
+        return {"status": "success", "memory": memory}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/memories/{memory_id}")
+async def update_memory(memory_id: int, request: MemoryUpdateRequest):
+    from backend.dependencies import get_memory_manager
+
+    try:
+        memory_mgr = get_memory_manager()
+        success = memory_mgr.update_memory(
+            memory_id=memory_id,
+            new_content=request.content,
+            new_importance=request.importance,
+            new_tags=request.tags,
+            new_metadata=request.metadata,
+            agent_id=request.agent_id,
+        )
+
+        if not success:
+            raise HTTPException(status_code=404, detail="记忆不存在或更新失败")
+
+        return {"status": "success", "message": "记忆更新成功"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/memories/{memory_id}")
+async def delete_memory(memory_id: int, soft_delete: bool = True, agent_id: str = "default"):
+    """删除记忆（默认软删除）"""
+    from backend.dependencies import get_memory_manager
+
+    try:
+        memory_mgr = get_memory_manager()
+        success = memory_mgr.delete_memory(memory_id, soft_delete=soft_delete, agent_id=agent_id)
+
+        if not success:
+            raise HTTPException(status_code=404, detail="记忆不存在")
+
+        return {"status": "success", "message": "记忆删除成功"}
+    except HTTPException:
+        raise
+    except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

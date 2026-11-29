@@ -23,6 +23,7 @@ import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend.core.knowledge.exceptions import KnowledgeASRUnavailableError
+from backend.core.paths import resolve_data_path
 
 # 进程内 faster-whisper 模型缓存：键为 (model, device, compute_type, download_root)。
 _MODEL_CACHE: Dict[Tuple[str, str, str, Optional[str]], Any] = {}
@@ -52,8 +53,9 @@ class ASRClient:
         self.language: Optional[str] = str(cfg.get("asr_language") or "zh") or None
 
         download_root = cfg.get("asr_download_root")
+        # "data/..." 形式的模型缓存目录跟随数据根（CXHMS_DATA_DIR），避免沙盒下载到真实仓库
         self.download_root: Optional[str] = (
-            os.path.abspath(str(download_root)) if download_root else None
+            os.path.abspath(resolve_data_path(str(download_root))) if download_root else None
         )
 
         base_url = str(cfg.get("asr_base_url") or "").strip()

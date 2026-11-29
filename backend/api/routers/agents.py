@@ -9,12 +9,13 @@ from pydantic import BaseModel
 
 from backend.core.cache import agent_config_cache
 from backend.core.logging_config import get_contextual_logger
+from backend.core.paths import data_path
 
 router = APIRouter()
 logger = get_contextual_logger(__name__)
 
 # Agent 配置文件路径
-AGENTS_CONFIG_PATH = "data/agents.json"
+AGENTS_CONFIG_PATH = data_path("agents.json")
 
 # B2: 模块级锁——保护 agents.json 的并发读取与写入（_load_agents / _save_agents）
 _agents_lock = threading.Lock()
@@ -500,18 +501,22 @@ def _cleanup_agent_knowledge(agent_id: str) -> None:
     """清理指定 agent 的独立知识库资源（default 受保护，不清理）。
 
     - 关闭并移除 KnowledgeManager（非 default 同时删除其 Weaviate collection）
-    - 删除 `data/knowledge_{safe}.db`（含 -wal/-shm）
-    - 删除 `data/knowledge_files/{safe}/` 目录
+    - 删除 `data/knowledge_{slug}.db`（含 -wal/-shm）与旧 `knowledge_{safe}.db`
+    - 删除 `data/knowledge_files/{slug}/` 与旧 `knowledge_files/{safe}/` 目录
     """
     import shutil
 
     try:
         from backend.core.knowledge.config import resolve_project_path
-        from backend.core.knowledge.manager import DEFAULT_AGENT_ID, safe_agent_id
+        from backend.core.knowledge.manager import (
+            DEFAULT_AGENT_ID,
+            agent_storage_slug,
+            safe_agent_id,
+        )
         from backend.dependencies import _resolve_state
 
-        safe = safe_agent_id(agent_id)
-        if safe == DEFAULT_AGENT_ID:
+        slug = agent_storage_slug(agent_id)
+        if slug == DEFAULT_AGENT_ID:
             logger.debug(f"默认 agent 不清理知识库 (agent_id={agent_id})")
             return
 
@@ -526,26 +531,39 @@ def _cleanup_agent_knowledge(agent_id: str) -> None:
         registry.close_agent(agent_id)
 
         # 2. 删除 per-agent SQLite 数据库文件（含 WAL/SHM）
-        db_path = os.path.join(
-            resolve_project_path(str(config["db_dir"])),
-            f"{config['db_filename_prefix']}_{safe}.db",
-        )
-        for suffix in ("", "-wal", "-shm"):
-            candidate = f"{db_path}{suffix}"
-            if os.path.exists(candidate):
-                try:
-                    os.remove(candidate)
-                    logger.info(f"已删除 agent 知识库数据库文件: {candidate}")
-                except OSError as exc:
-                    logger.warning(f"删除 agent 知识库数据库文件失败 ({candidate}): {exc}")
+        #    新 slug 与旧 safe 命名都可能存在：旧命名仅供升级前数据清理使用
+        db_dir = resolve_project_path(str(config["db_dir"]))
+        db_prefix = str(config["db_filename_prefix"])
+        files_base = resolve_project_path(str(config["files_dir"]))
+        legacy = safe_agent_id(agent_id)
+        slug_db = os.path.join(db_dir, f"{db_prefix}_{slug}.db")
+        slug_files = os.path.join(files_base, slug)
+        # F-3: 仅当本 agent 已有独立存储（slug 库/目录存在）时才清理 legacy 旧库；
+        # 否则该旧库可能是其他碰撞 agent 尚未迁移的唯一数据源，删除会连带丢数据。
+        has_own_store = os.path.exists(slug_db) or os.path.isdir(slug_files)
+        db_names = [f"{db_prefix}_{slug}.db"]
+        if has_own_store and legacy != slug:
+            db_names.append(f"{db_prefix}_{legacy}.db")
+        for db_name in db_names:
+            db_path = os.path.join(db_dir, db_name)
+            for suffix in ("", "-wal", "-shm"):
+                candidate = f"{db_path}{suffix}"
+                if os.path.exists(candidate):
+                    try:
+                        os.remove(candidate)
+                        logger.info(f"已删除 agent 知识库数据库文件: {candidate}")
+                    except OSError as exc:
+                        logger.warning(f"删除 agent 知识库数据库文件失败 ({candidate}): {exc}")
 
-        # 3. 删除 per-agent 文件目录
-        files_root = os.path.join(
-            resolve_project_path(str(config["files_dir"])), safe
-        )
-        if os.path.isdir(files_root):
-            shutil.rmtree(files_root, ignore_errors=True)
-            logger.info(f"已删除 agent 知识库文件目录: {files_root}")
+        # 3. 删除 per-agent 文件目录（新 slug + 满足条件时的旧 safe）
+        dir_names = [slug]
+        if has_own_store and legacy != slug:
+            dir_names.append(legacy)
+        for dir_name in dir_names:
+            files_root = os.path.join(files_base, dir_name)
+            if os.path.isdir(files_root):
+                shutil.rmtree(files_root, ignore_errors=True)
+                logger.info(f"已删除 agent 知识库文件目录: {files_root}")
     except Exception as e:
         logger.warning(f"清理 agent 知识库失败 (agent_id={agent_id}): {e}")
 

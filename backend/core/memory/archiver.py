@@ -222,14 +222,15 @@ class AdvancedArchiver:
 
                     archive_id = cursor.lastrowid
 
-                    # 更新记忆状态为已归档
+                    # 更新记忆状态为已归档：memories 表无 is_archived / archive_level 列，
+                    # 归档语义以 archived_at 是否有值表示（归档级别保存在 archive_records.archive_level）
                     cursor.execute(
                         """
                         UPDATE memories
-                        SET is_archived = TRUE, archive_level = ?
+                        SET archived_at = datetime('now','localtime'), updated_at = datetime('now','localtime')
                         WHERE id = ?
                     """,
-                        (target_level, memory_id),
+                        (memory_id,),
                     )
 
                     conn.commit()

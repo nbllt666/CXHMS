@@ -181,17 +181,22 @@ class ToolRegistry:
 
             if tool.function:
                 if asyncio.iscoroutinefunction(tool.function):
+                    # G1: 同步接口在事件循环线程内不能桥接协程工具——起子线程 +
+                    # 新事件循环会让绑定主循环的客户端跨循环使用，并阻塞主循环。
+                    # 异步路径（chat/tools/auto_summary）统一使用 call_tool_async。
                     try:
-                        loop = asyncio.get_running_loop()
-                        import concurrent.futures
-
-                        with concurrent.futures.ThreadPoolExecutor() as executor:
-                            future = executor.submit(
-                                asyncio.run, tool.function(**(arguments or {}))
-                            )
-                            result = future.result(timeout=120)
+                        asyncio.get_running_loop()
                     except RuntimeError:
                         result = asyncio.run(tool.function(**(arguments or {})))
+                    else:
+                        logger.error(
+                            f"异步上下文中调用了同步 call_tool: {name}，请改用 call_tool_async"
+                        )
+                        return {
+                            "success": False,
+                            "error": "检测到运行中的事件循环，请使用 call_tool_async 调用协程工具",
+                            "tool_name": name,
+                        }
                 else:
                     result = tool.function(**(arguments or {}))
 

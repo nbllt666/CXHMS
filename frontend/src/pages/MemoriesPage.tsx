@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
@@ -15,12 +15,18 @@ import type { Memory } from '../types';
 
 type ViewMode = 'card' | 'list';
 
+// D3: 服务端分页每页条数（与后端 /api/memories 的 limit 上限一致）
+const PAGE_SIZE = 100;
+
 export function MemoriesPage() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { addToast } = useToast();
   const [activeTab, setActiveTab] = useState<'memories' | 'graph' | 'diary' | 'acp'>('memories');
   const [searchQuery, setSearchQuery] = useState('');
+  // D3: 服务端分页状态（搜索防抖后重置页码）
+  const [page, setPage] = useState(0);
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'long_term' | 'short_term' | 'permanent'>(
     'all'
   );
@@ -69,6 +75,15 @@ export function MemoriesPage() {
     if (showEditModal) setShowEditModal(false);
   });
 
+  // D3: 搜索输入 300ms 防抖——搜索改走服务端 /api/memories/search
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedQuery(searchQuery.trim());
+      setPage(0);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
   const { data: agentsList } = useQuery({
     queryKey: ['agents-for-memory'],
     queryFn: () => api.getAgents(),
@@ -76,14 +91,22 @@ export function MemoriesPage() {
   });
 
   const { data: memories, isLoading } = useQuery({
-    queryKey: ['memories', filterType, currentAgentId],
+    queryKey: ['memories', filterType, currentAgentId, page, debouncedQuery],
     queryFn: async () => {
-      const result = await api.getMemories({
+      if (debouncedQuery) {
+        // 搜索：服务端检索 + 按 agent 隔离（结果上限 500，避免无声截断）
+        return api.searchMemories(debouncedQuery, {
+          type: filterType === 'all' ? undefined : filterType,
+          limit: 500,
+          agent_id: currentAgentId,
+        });
+      }
+      return api.getMemories({
         type: filterType === 'all' ? undefined : filterType,
-        limit: 1000,
+        limit: PAGE_SIZE,
+        offset: page * PAGE_SIZE,
         agent_id: currentAgentId,
       });
-      return result;
     },
     // F9: 移除 5s 强轮询，改为 invalidate-on-mutation（见各 mutation onSuccess）
   });
@@ -290,15 +313,10 @@ export function MemoriesPage() {
     });
   };
 
-  const filteredMemories =
-    memories?.memories?.filter((memory: Memory) => {
-      if (!searchQuery) return true;
-      return (
-        memory.content.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (memory.tags &&
-          memory.tags.some((tag) => tag.toLowerCase().includes(searchQuery.toLowerCase())))
-      );
-    }) || [];
+  // D3: 过滤在服务端完成（搜索走 /api/memories/search），此处仅取当前页
+  const filteredMemories = memories?.memories || [];
+  const totalMemories = Number(memories?.total ?? 0);
+  const pageCount = Math.max(1, Math.ceil(totalMemories / PAGE_SIZE));
 
   return (
     <div className="max-w-6xl mx-auto">
@@ -530,7 +548,10 @@ export function MemoriesPage() {
 
         <select
           value={filterType}
-          onChange={(e) => setFilterType(e.target.value as typeof filterType)}
+          onChange={(e) => {
+            setFilterType(e.target.value as typeof filterType);
+            setPage(0);
+          }}
           className="px-3 py-2 bg-[var(--color-bg-primary)] border border-[var(--color-border)] rounded-[var(--radius-md)] text-sm"
         >
           <option value="all">{t('memory.filterAllTypes')}</option>
@@ -543,6 +564,7 @@ export function MemoriesPage() {
           value={currentAgentId}
           onChange={(e) => {
             setCurrentAgentId(e.target.value);
+            setPage(0);
             clearSelection();
           }}
           className="px-3 py-2 bg-[var(--color-bg-primary)] border border-[var(--color-border)] rounded-[var(--radius-md)] text-sm"
@@ -907,6 +929,31 @@ export function MemoriesPage() {
             </table>
           </CardBody>
         </Card>
+      )}
+
+      {/* D3: 服务端分页控件（搜索态返回全部匹配，不分页） */}
+      {!debouncedQuery && totalMemories > PAGE_SIZE && (
+        <div className="flex items-center justify-center gap-3 mt-6">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setPage((prev) => Math.max(0, prev - 1))}
+            disabled={page === 0}
+          >
+            {t('common.previous')}
+          </Button>
+          <span className="text-sm text-[var(--color-text-secondary)]">
+            {page + 1} / {pageCount} · {totalMemories}
+          </span>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setPage((prev) => Math.min(pageCount - 1, prev + 1))}
+            disabled={page + 1 >= pageCount}
+          >
+            {t('common.next')}
+          </Button>
+        </div>
       )}
 
       <Modal isOpen={showAddModal} onClose={() => setShowAddModal(false)} title={t('memory.newMemory')}>

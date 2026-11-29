@@ -381,8 +381,19 @@ export function SettingsPage() {
           vector: vectorPayload,
         });
       } else if (activeSection === 'llm') {
+        // D2: 剔除脱敏占位值（***MASKED***），避免把占位串回写覆盖真实 API Key
+        const sanitizedModels = Object.fromEntries(
+          Object.entries(modelsConfig).map(([name, cfg]) => [
+            name,
+            Object.fromEntries(
+              Object.entries(cfg as Record<string, unknown>).filter(
+                ([, value]) => value !== '***MASKED***'
+              )
+            ),
+          ])
+        );
         result = await api.updateServiceConfig({
-          models: modelsConfig,
+          models: sanitizedModels,
           model_defaults: modelDefaults,
           llm_params: llmParams,
         });

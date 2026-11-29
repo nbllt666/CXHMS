@@ -20,23 +20,19 @@
 """
 
 import inspect
-import os
 import re
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 from backend.core.logging_config import get_contextual_logger
+from backend.core.paths import data_path
 
 logger = get_contextual_logger(__name__)
 
 # --------------------------------------------------------------------------- #
 # 绝对路径锚点（rules-0 §三：禁止相对路径 / ".."）
 # --------------------------------------------------------------------------- #
-_KNOWLEDGE_DIR = os.path.dirname(os.path.abspath(__file__))
-_CORE_DIR = os.path.dirname(_KNOWLEDGE_DIR)
-_BACKEND_DIR = os.path.dirname(_CORE_DIR)
-_PROJECT_ROOT = os.path.dirname(_BACKEND_DIR)
-_EMBEDDED_DATA_DIR = os.path.join(_PROJECT_ROOT, "data", "weaviate_knowledge")
+_EMBEDDED_DATA_DIR = data_path("weaviate_knowledge")
 
 # 与 config/default.yaml 保持一致的默认值（配置缺失时兜底）
 _DEFAULT_COLLECTION_PREFIX = "CXHMSKnowledge"

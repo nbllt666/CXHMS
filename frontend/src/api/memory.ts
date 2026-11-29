@@ -97,6 +97,8 @@ export const memoryApi = {
     options?: {
       type?: string;
       limit?: number;
+      offset?: number;
+      agent_id?: string;
     }
   ) {
     const response = await apiClient.post('/api/memories/search', {

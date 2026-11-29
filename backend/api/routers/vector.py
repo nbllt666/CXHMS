@@ -157,7 +157,10 @@ async def list_vectors(
         if hasattr(store, "list_vectors"):
             vectors = await store.list_vectors(limit=limit, offset=offset, memory_type=memory_type)
         else:
-            memories = mm.read_memories(limit=limit, offset=offset, memory_type=memory_type)
+            # MemoryManager 无 read_memories：使用 search_memories 读取记忆列表（limit 已由入参限制）
+            memories = mm.search_memories(
+                memory_type=memory_type, limit=min(limit, 500), offset=offset
+            )
             for mem in memories:
                 exists = await store.check_exists(mem["id"])
                 if exists:

@@ -1,6 +1,6 @@
 # CXHMS API 文档
 
-> **文档版本**: v3.0.0 | **最后更新**: 2026-07-17
+> **文档版本**: v3.0.0 | **最后更新**: 2026-11-29
 
 ## 概述
 
@@ -12,7 +12,7 @@ CXHMS (CX-O History & Memory Service) 晨曦人格化记忆系统提供了一套
 
 **响应格式**: 所有 API 返回 JSON 格式，包含 `status` 字段表示请求状态
 
-**契约版本**: v1.2.0（13 schema + 13 .pyi + 5 config + 12 mock，详见 [public/schema/CHANGELOG.md](../public/schema/CHANGELOG.md)）
+**契约版本**: v1.3.1（17 schema + 14 .pyi + 6 config + 13 mock，详见 [public/schema/CHANGELOG.md](../public/schema/CHANGELOG.md)）
 
 ---
 
@@ -27,7 +27,7 @@ CXHMS 采用多服务架构，各服务独立端口运行：
 | API 文档 (Swagger) | http://localhost:8001/docs | OpenAPI 交互式文档 |
 | API 文档 (ReDoc) | http://localhost:8001/redoc | ReDoc 文档 |
 | 前端界面 | http://localhost:3000 | React 前端开发服务器 |
-| 控制服务 | http://localhost:8765 | 后端启停管理 |
+| 控制服务（未实现） | ~~http://localhost:8765~~ | 原规划的后端启停管理，当前无实现、无服务监听 |
 | vLLM 主模型 | http://localhost:8002 | 主模型 gemma4-e4b |
 | vLLM Embedding | http://localhost:8101 | Embedding 模型（服务 id nomic-embed-text，权重 Qwen3-Embedding-0.6B） |
 | Weaviate 向量库 | http://localhost:8090 | 向量存储后端 |
@@ -2386,7 +2386,7 @@ RADIX-Lite 是 CXHMS v1.2.0 引入的管理 Agent 扩展子系统，包含 4 个
 5. **向量搜索**: 支持 Milvus Lite / Chroma / Qdrant / Weaviate / Weaviate Embedded
 6. **图数据库**: 基于SQLite + NetworkX，支持 Neo4j 迁移
 7. **CXFC 插件协议**: 心跳机制维持在线状态，技能声明与路由
-8. **控制服务**: 独立端口 8765，管理后端启停
+8. **控制服务（未实现）**: 原规划的独立端口 8765 控制服务在 `backend/` 中无对应实现，前端启停方法已停用（`Control service removed`）
 9. **副模型路由**: 支持 10 种指令（SUMMARIZE_MEMORY, ARCHIVE_MEMORY, EXTRACT_KEYWORDS, GENERATE_TAGS, MERGE_MEMORIES, FIND_DUPLICATES, ENRICH_MEMORY, SCORE_MEMORY, CATEGORIZE_MEMORY, CLEANUP_MEMORY）
 10. **默认端口**: API 默认端口为 8001（依据 `config/default.yaml` 配置）
 11. **双通信模式**: ChatPage 同时支持 WebSocket 和 SSE 两种流式通信方式
@@ -2496,6 +2496,8 @@ createMemory().then(result => console.log(result));
 
 ## Control Service API
 
+> ⚠️ **未实现**：本节为历史设计记录。当前代码库中不存在 `backend/control_service.py`，端口 8765 无服务监听；前端 `frontend/src/api/client.ts` 仅保留 `controlClient` 与 `getControlServiceHealth()` 占位，`startMainBackend` / `stopMainBackend` / `restartMainBackend` 均直接抛 `Control service removed`。后端启停请直接通过 `python main.py` 与进程管理完成，下方 `GET /control/*` 端点当前不可用。
+
 控制服务运行在独立端口 **8765**，用于管理主后端服务的启停和状态监控。
 
 **基础 URL**: `http://localhost:8765`
@@ -2565,14 +2567,14 @@ createMemory().then(result => console.log(result));
 
 ## 契约版本信息
 
-当前三层契约版本：**v1.2.0**（2026-07-16 闭合）
+当前三层契约版本：**v1.3.1**（2026-11-29）
 
 | 契约类型 | 数量 | 位置 |
 |----------|------|------|
-| 数据契约 (JSON Schema) | 13 份 | `public/schema/` |
-| 接口契约 (.pyi 存根) | 13 份 | `public/interface_stub/` |
-| 配置契约 | 5 份 | `public/config_template/` |
-| 预生成 Mock | 12 份 | `public/pre_generated_mock/` |
+| 数据契约 (JSON Schema) | 17 份 | `public/schema/` |
+| 接口契约 (.pyi 存根) | 14 份 | `public/interface_stub/` |
+| 配置契约 | 6 份 | `public/config_template/` |
+| 预生成 Mock | 13 份（含包 `__init__.py`） | `public/pre_generated_mock/` |
 
 **版本演进**:
 - v1.0.0（2026-07-02）：初始 5 schema + 5 .pyi + 3 config
@@ -2580,6 +2582,8 @@ createMemory().then(result => console.log(result));
 - v1.0.2（2026-07-04）：jsonschema 严格化
 - v1.1.0（2026-07-14）：AnythingLLM 兼容层
 - v1.2.0（2026-07-16）：RADIX-Lite 4 新模块契约（6 schema + 6 .pyi + 1 config + 6 Mock）
+- v1.3.1（2026-11-29）：`memory.json` 的 `type` enum 扩为 5 值（新增 `diary` / `conversation_summary`，无新增资产）
+- v1.3.0（2026-11-01）：模块11 独立知识库契约（1 schema + 1 .pyi + 1 config + 1 Mock）
 
 详见 [public/schema/CHANGELOG.md](../public/schema/CHANGELOG.md)。
 
@@ -2587,4 +2591,4 @@ createMemory().then(result => console.log(result));
 
 *文档版本: v3.0.0*
 
-*最后更新: 2026-07-17*
+*最后更新: 2026-11-29*

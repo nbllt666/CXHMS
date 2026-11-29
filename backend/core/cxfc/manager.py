@@ -6,7 +6,7 @@ from typing import List, Optional, Dict, Any, Callable
 import httpx
 
 from backend.core.logging_config import get_contextual_logger
-
+from backend.core.paths import data_path
 from .models import CXFCPluginInfo, PluginStatus, SkillDefinition, CXFCEvent, CXFCRegisterRequest
 from .storage import CXFCStorage
 from .skill_registry import SkillRegistry
@@ -17,7 +17,7 @@ logger = get_contextual_logger(__name__)
 class CXFCManager:
     def __init__(
         self,
-        storage_path: str = "data/cxfc_plugins.db",
+        storage_path: str = data_path("cxfc_plugins.db"),
         heartbeat_timeout: int = 30,
         heartbeat_check_interval: int = 10,
     ):

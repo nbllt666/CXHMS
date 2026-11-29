@@ -6,6 +6,7 @@ from typing import List, Optional
 import aiosqlite
 
 from backend.core.logging_config import get_contextual_logger
+from backend.core.paths import data_path, resolve_data_path
 
 from .models import CXFCPluginInfo, PluginStatus
 
@@ -13,8 +14,9 @@ logger = get_contextual_logger(__name__)
 
 
 class CXFCStorage:
-    def __init__(self, db_path: str = "data/cxfc_plugins.db"):
-        self.db_path = db_path
+    def __init__(self, db_path: str = data_path("cxfc_plugins.db")):
+        # 配置中的 "data/..." 路径跟随数据根（CXHMS_DATA_DIR），避免沙盒写入真实仓库
+        self.db_path = resolve_data_path(db_path)
         self._db: Optional[aiosqlite.Connection] = None
 
     async def init_db(self):

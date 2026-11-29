@@ -1,5 +1,4 @@
 import asyncio
-import inspect
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
@@ -130,18 +129,37 @@ class HybridSearch:
         self.vector_store = vector_store
         self.sqlite_manager = sqlite_manager
         self.embedding_model = embedding_model
+        # 查询向量缓存：同一 query 在短时间内会被多个入口重复检索（路由 / 3D / 回忆），
+        # 重复调用 embedding 服务是纯浪费；查询文本是确定输入，可安全缓存。
+        self._query_embedding_cache: Dict[str, List[float]] = {}
+        self._query_cache_limit = 128
+
+    def _cached_query_embedding(self, query: str) -> Optional[List[float]]:
+        return self._query_embedding_cache.get(query)
+
+    def _remember_query_embedding(self, query: str, embedding: List[float]) -> None:
+        if len(self._query_embedding_cache) >= self._query_cache_limit:
+            # 简单 FIFO 淘汰，避免无界增长
+            self._query_embedding_cache.pop(next(iter(self._query_embedding_cache)))
+        self._query_embedding_cache[query] = embedding
 
     async def search(self, options: HybridSearchOptions) -> List[SearchResult]:
-        results: List[SearchResult] = []
+        vector_task = (
+            self._vector_search(options)
+            if options.use_vector and options.query and self.vector_store and self.embedding_model
+            else None
+        )
+        keyword_task = (
+            self._keyword_search(options) if options.use_keyword and options.query else None
+        )
 
-        vector_results = []
-        keyword_results = []
-
-        if options.use_vector and options.query and self.vector_store and self.embedding_model:
-            vector_results = await self._vector_search(options)
-
-        if options.use_keyword and options.query:
-            keyword_results = await self._keyword_search(options)
+        # 向量检索与关键词检索互不依赖：并发执行，把两段 I/O 等待叠加改为取最大值
+        pending = [task for task in (vector_task, keyword_task) if task is not None]
+        outputs = await asyncio.gather(*pending) if pending else []
+        vector_results = outputs[0] if vector_task is not None else []
+        keyword_results = (
+            outputs[-1] if keyword_task is not None else []
+        )
 
         merged = self._merge_results(
             vector_results, keyword_results, options.vector_weight, options.keyword_weight
@@ -163,20 +181,19 @@ class HybridSearch:
                     logger.warning("向量存储不可用，跳过向量搜索（含 embedding 请求）")
                     return []
 
-            embedding = await self.embedding_model.get_embedding(options.query)
+            embedding = self._cached_query_embedding(options.query)
+            if embedding is None:
+                embedding = await self.embedding_model.get_embedding(options.query)
+                if embedding:
+                    self._remember_query_embedding(options.query, embedding)
 
-            # 构建搜索参数，条件性传递 agent_id 以支持 agent 隔离
-            # 仅当向量存储的 search_similar 支持 agent_id 参数时才传递，避免破坏不支持的实现（如 Chroma）
-            search_kwargs = {
-                "query_embedding": embedding,
-                "limit": options.limit * 2,
-                "memory_type": options.memory_type,
-            }
-            sig = inspect.signature(self.vector_store.search_similar)
-            if "agent_id" in sig.parameters:
-                search_kwargs["agent_id"] = options.agent_id
-
-            vector_results = await self.vector_store.search_similar(**search_kwargs)
+            # 契约已冻结（2026-11-29）：所有向量后端统一支持 agent_id，直接透传实现 agent 隔离
+            vector_results = await self.vector_store.search_similar(
+                query_embedding=embedding,
+                limit=options.limit * 2,
+                memory_type=options.memory_type,
+                agent_id=options.agent_id or "default",
+            )
 
             return [
                 SearchResult(

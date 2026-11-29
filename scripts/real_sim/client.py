@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+import ssl
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -26,6 +27,9 @@ import httpx
 
 from scripts.real_sim.contracts import CallRecord, RealSimConfig
 from scripts.sandbox_longterm.latency import percentile
+
+# 复用系统证书上下文：httpx 默认每次新建 Client 都会加载 certifi（本机约 7s）
+_SSL_CONTEXT = ssl.create_default_context()
 
 # 错误分类常量（与 contracts.CallRecord.error_kind 注释一一对应）
 ERROR_CONNECTION = "connection"
@@ -64,10 +68,14 @@ class RealClient:
         self.config = config
         self.records: List[CallRecord] = []
         # base_url + timeout 做成连接复用；transport 仅测试注入 MockTransport 用
+        # trust_env=False：本机服务不走系统代理（代理会返回 502/407，误判服务不可用）
+        # verify=_SSL_CONTEXT：复用系统证书上下文，避免 httpx 每次加载 certifi 造成秒级停顿
         self._http = httpx.Client(
             base_url=config.backend_base_url,
             timeout=config.request_timeout_s,
             transport=transport,
+            trust_env=False,
+            verify=_SSL_CONTEXT,
         )
 
     # ------------------------------------------------------------------ #

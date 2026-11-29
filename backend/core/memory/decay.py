@@ -82,11 +82,15 @@ class DecayCalculator:
         ),
     }
 
-    def __init__(self):
+    def __init__(self, reactivation_boost: float = 0.2):
         self.current_time = datetime.now(timezone.utc)
+        self.reactivation_boost = reactivation_boost
 
     def set_current_time(self, time: datetime):
-        self.current_time = time
+        # naive 视为本地时间（写入端 datetime.now() 为本地墙钟），统一转 UTC 后保存
+        if time.tzinfo is None:
+            time = time.astimezone()
+        self.current_time = time.astimezone(timezone.utc)
 
     def get_level_from_importance(self, importance: float) -> ImportanceLevel:
         if importance >= 0.95:
@@ -106,8 +110,14 @@ class DecayCalculator:
         try:
             created = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
             if created.tzinfo is None:
-                created = created.replace(tzinfo=timezone.utc)
-            delta = self.current_time - created
+                # 写入端用 datetime.now() 落本地墙钟时间（naive），故 naive 一律视为本地时区，
+                # 再转 UTC 与 self.current_time 同口径相减，避免东八区固定少算 8 小时（0.333 天）
+                created = created.astimezone()
+            created = created.astimezone(timezone.utc)
+            current = self.current_time
+            if current.tzinfo is None:
+                current = current.astimezone()
+            delta = current - created
             return delta.total_seconds() / 86400.0
         except Exception as e:
             logger.error(f"计算时间差失败: {e}")
@@ -222,7 +232,7 @@ class DecayCalculator:
         if reactivation_count <= 0:
             return base_score
 
-        enhanced = base_score * (1.0 + 0.2 * reactivation_count) + 0.1
+        enhanced = base_score * (1.0 + self.reactivation_boost * reactivation_count) + 0.1
         emotion_bonus = 0.05 * abs(emotion_intensity)
         enhanced += emotion_bonus
 

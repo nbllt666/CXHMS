@@ -164,6 +164,11 @@ def add_common_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
         help="LLM（OpenAI 兼容）基址（默认 http://127.0.0.1:8002）",
     )
     parser.add_argument(
+        "--llm-model",
+        default=_DEFAULTS.llm_model,
+        help="主模型名（审计未指定 --audit-model 时沿用，默认 gemma4-e4b）",
+    )
+    parser.add_argument(
         "--embedding-base-url",
         default=_DEFAULTS.embedding_base_url,
         help="Embedding 服务基址（留空表示跳过该项检查）",

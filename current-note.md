@@ -1,5 +1,11 @@
 # 当前交接状态（current-note.md）
 
+> 最后更新：2026-11-29
+> 状态：**A3/F2/G1/G2 已闭合；人类裁决 A/A/补/配置项 已全部执行**：契约升至 **v1.3.1**（`memory.json` type enum 5 值）；记忆写入契约校验已接线（全字段，含 `emotion_score`）；`emotion_score` 改为可调配置 `memory.emotion_intensity_scale`（默认 1.0）并在计算处 clamp 到 [0,1]；`backend/api/services/` 六个契约适配类落地（E2）；插件广播补启动期主循环绑定。后端（units+simulation+contracts+contract）、前端 **325 passed（22 文件）**、`tsc --noEmit` 通过。GN-004 第 3 轮阻断项已处置，待第 4 轮复审。安全类 C1~C5 继续挂起不修。
+> （此前状态：**非安全类 P0 修复批次 1~8 已闭合**：前后端回归 后端 1407 passed / 前端 325 passed / tsc 通过。已修 B1~B9、A1/A2/A4/A5/A6/A7、D1~D3、E1、F1 及相关 P1。详见本文件末尾「修复进度（2026-11-28，非安全类 P0 批次）」；本次新增见末尾「修复进度（2026-11-29）」。）
+> （此前状态：全项目大规模审查已闭合；29 个审查域 + 后端 1093 passed + 前端 325 passed + 全量收集 1300 + GN-004 警示放行（8 项警示已处置）。产出 `.trae/documents/20261128_模块0_全项目大规模审查报告.md`（31 项 P0）。）
+> （此前状态：模块11 独立知识库 Task 0~15 已闭合；GN-004 第 3 轮警示放行；音视频真机正向与项目级 lint 已收口，待人类最终验收。）
+
 > 最后更新：2026-11-08
 > 状态：**模块11 独立知识库（spec `add-standalone-knowledge-base`）Task 0~15 已闭合；GN-004 第 3 轮交付前审查为警示放行（无 SOFT_BLOCK）；音视频真机正向与项目级 lint 已收口**；三重闸门证据见 `.trae/documents/test_reports/frontend_gate_20261108_103000/`，补验收证据见 `.trae/documents/test_reports/media_gate_20261108/`。详见本文件末尾「最新变更（2026-11-01）：独立知识库」章节。**（此前状态：竞态修复（模块1-20260926-01）+ GN-004 第八轮警示放行后的补强批次已交付**：向量后端防线（chroma/milvus 空向量 + 幂等）/ 配置 `server`·`system` 合并读取 / H3 判定与残留窗口加固（`skip_thread_ids`）均已落地，新增单测 14 + 4 + 6 passed；整目录 **153 passed 0 崩溃**（含本轮新增第 6 例；此前 152 × 3 次 0 崩溃）、contracts 620、simulation 50+1。**本轮产出已提交 `6884301`**（另：`875219a` 遗留项批处理、`d8de6b4` 门控，均已提交——此前头部"均未 git 提交"的描述已失效）；本轮修正 4 文件（`manager.py` 注释/注解、本 note、`debug-memory-recall-zero-relevance.md` §9、`test_dedup_thread_lifecycle.py` 新增用例）已获批准并提交 `645afd0`；`.dbg/` 实验产物已清理。**人类 [V] 已裁决（16:52）：批准交付 + 授权清理 `.dbg/` 全部产物 + 批准现在提交**；GN-004 第九轮警示放行（无 SOFT_BLOCK）。该轮全部闭合。**其后新批次（17:36）：N-4/N-5 挂账观察项已修复（同步计数虚报横向拉平 milvus/weaviate/qdrant + 配置段非 dict 防御），GN-004 第十轮警示放行（无 SOFT_BLOCK）；人类 [V] 第一轮裁决「要求修正 → R-1+R-3+R-4 三项全修」已全部完成并经 GN-004 第十一轮复审（警示放行 / 无 SOFT_BLOCK）；待第二轮 [V]（交付 + 提交裁决，人类已指示暂不提交）。**
 > （此前状态：**去重键空 content 误合并修复已闭合（模块1-20260925-03：复现确认 → 修复 + 单测 → GN-004 警示放行（无 SOFT_BLOCK）→ 观察项已处置；定向 11 / units 138 / contracts 620 passed）**）
@@ -2030,4 +2036,224 @@ spec: `optimize-systematically-and-rewrite-tests` 实施完成，已交付。
 - 根 `AGENTS.md` 同步（2026-11-21）：模块数 11→12、契约版本 v1.2.0→v1.3.0、新增模块11 闭合条目（per-agent 隔离 / API / 工具 / 多模态真机验证 / 依赖 / Mock / 已知限制 / 变更记录）、追加最新验证数字；写入记录见 `.trae/documents/20261108_模块11_根AGENTS待同步清单.md` 第四节。
 - 审查记录（第 3 轮观察项处置）：O1 证据刷新（`media_gate_20261108/` 新增修复后 typecheck/lint/vitest 与脚本、旧 summary 标 superseded）、O2 note 头部状态统一、O3 变更文档 §8.3/§8.4/§10.3 状态与数字统一、O4 spec 头部改 r6 且数字统一 1093、O5 验证脚本与 venv 环境清单落盘；O6（`SummaryModal.agentId` 死 prop、`ffmpeg_path` 预热设计）为非回归项，保留观察。
 - 审查记录（2026-11-21 根 AGENTS 写入复核，`66d032af-8c14-473c-b2fb-18f72c8a0d50`）：警示放行，无 BLOCK / SOFT_BLOCK；O1 §1.3 事实括注随本次授权修正、O2 core 17 子包与路由 19 校正、O3 spec 升 r7 并移除「根 AGENTS 未修改」表述、O4 待同步清单补 frontmatter/验证与回滚、O5 §2.6 标注历史口径；待同步清单保持「已完成」，不置「已关闭」。
+
+---
+
+## 〇、最新变更（2026-11-28）：全项目大规模审查（模块0-20261128-01）
+
+### 工程过程
+
+1. 仓库摸底：backend/core 17 子包（148 .py）、routers 19 文件（243 条路由）、frontend/src 95 文件（128 调用点）、modules 12 目录、public 17 schema + 14 .pyi + 6 config + 13 mock、tests 60 个被收集测试文件、.trae/documents 138 份、specs 38 个。
+2. 按 29 个审查域分 6 批并发（运行时并发上限 5）拉起 `parallel-sub-agent` 只读审查，全部要求「绝对路径 + 行号 + 证据」，并禁止修改文件。
+3. 主线程独立抽查 9 项高危结论（7 项确认、1 项修正为「非 Weaviate 后端静默忽略」、1 项存疑），并实跑后端与前端测试、pytest 收集检查。
+4. 写入审查报告 → s0401 闸门判定「工程交接锚点 → ALLOWED」→ GN-004 独立审查（`da4d4993-df46-41fb-bbfc-57326aeae7c9`）结论「警示放行」→ 按 8 项警示修正报告口径（P0 计数 29→31、A1 因果降级为疑似、补 subagent 台账与覆盖缺口、public/ .pyc 清理标注需人类授权、F1 改为「默认运行不收集」）→ 更新本 note。
+
+### 交接状态
+
+- 做到哪了：审查任务已闭合；报告与台账已落盘；未修改任何源码、契约或规则文件（`git status --porcelain public/` 为空）。
+- 为什么：用户要求「详细的大规模审查」；按 rules-0 §四-11 落 subagent 台账；按 §四-8.0 在交付前拉起 GN-004；按 rules-6 使用合规命名与 frontmatter。
+- 未闭合项：
+  1. 31 项 P0 的修复尚未开始（本轮为审查，不改代码）。
+  2. 后端 E2E 实跑未完成：`tests/e2e` 在外部服务不可用时 >10 分钟无输出、进程持续占 CPU，已终止；暴露「E2E 无快速失败/全局超时」。
+  3. 5 项运行态验证不可判定：sqlite 崩溃复现、Weaviate 实际维度、.env 是否被注入、长音视频 ASR 阻塞、E2E 通过率。
+  4. 报告 §5.4 列出的 5 个未覆盖维度（数据迁移、依赖供应链、权限设计意图、可观测性、i18n/a11y）。
+- 接续入口：从报告附录 A「第 1 阶段」开始（graph.ts 路径、`/context/sessions/all`、记忆 Agent session_id、.env 索引、pytest 收集、文档回填），每项按 rules-6 先写变更文档再改代码。
+
+### 请示闭环追踪（rules-0 §四-6）
+
+| 追踪 ID | 请示内容 | 响应 | 状态 |
+|---------|---------|------|------|
+| V-20261128-01 | 审查完成后的下一步优先级（先修安全 P0 / 先修功能 P0 / 只出报告） | 人类裁决：**「除了安全都修」**——非安全类 P0/P1 全部修复，安全类挂起 | 已闭合 |
+| V-20261129-01 | G2 记忆契约校验接线口径：A 走 s0601 修订 `public/schema/memory.json` 的 `type` enum / B 保持回退接线 / C 改调用方归入 `long_term`+tags | 人类裁决：**A**（授权修订 enum）→ 契约 1.3.1（enum 5 值）+ 写入入口接线，`test_memory_schema_validation.py` 9 用例全绿 | 已闭合 |
+| V-20261129-02 | E2 六份 `public/interface_stub/*.pyi` 零实现：A 补适配层 / B 降级为路由契约 / C 暂不处理 | 人类裁决：**A** → `backend/api/services/` 六个适配类 + locator 切换，契约测试 481 passed | 已闭合 |
+| V-20261129-03 | G1 是否补启动期主循环绑定 | 人类裁决：**补** → `PluginManager.bind_main_loop` + app lifespan 双分支绑定 + 3 用例，G1-1 关闭 | 已闭合 |
+| V-20261129-04 | `emotion_score` 域冲突：契约 `[0,1]` vs `emotion.py` 产出 `[0,2]` | 人类裁决：**改为可调配置项** → `memory.emotion_intensity_scale`（默认 1.0）+ 计算处 clamp 到 [0,1]，`emotion_score` 重新纳入校验 | 已闭合 |
+
+### 最终结果
+
+- 产出物：`.trae/documents/20261128_模块0_全项目大规模审查报告.md`（六章 + 附录 A/B/C；31 项 P0、~118 P1、~145 P2、~32 P3）。
+- 实测证据：`pytest tests/units tests/contracts tests/contract` → **1093 passed / 0 failed / 47.32s**；全量 `--collect-only` → **1300 collected / 0 error**；`tests/contract/*_test.py` 3 文件显式收集 → **184**；`vitest run` → **22 files / 325 tests passed**；`git ls-files .env` 命中。
+- 关键结论：项目核心链路可运行，但存在五类系统性断裂——前后端契约（graph.ts 20/20 路径错误）、per-agent 隔离（知识库 safe 名碰撞等）、生命周期与线程安全（连接池跨线程 close / shutdown 顺序）、安全鉴权（MCP RCE、.env 入库、破坏性端点无鉴权）、文档假闭合（30 份缺最终结果、README 幽灵控制服务）。
+- 状态：审查任务 `已闭合`；被审对象的修复 `未开始`；运行态验证项 `当前不可判定`。
+
+### 修复进度（2026-11-28，非安全类 P0 批次）
+
+| 批次 | 项 | 文件 | 验证 | 状态 |
+|---|---|---|---|---|
+| 1 | 图谱接口路径 20 处 + 统计/健康端点 | `frontend/src/api/graph.ts`、`graph.test.ts` | vitest 18 passed | 已闭合 |
+| 1 | `/context/sessions/all` 路由顺序 | `backend/api/routers/context.py` | 路由表断言 all 在 {session_id} 前 | 已闭合 |
+| 1 | 记忆 Agent 历史读 session_id | `backend/api/routers/chat.py:855` | 全量回归 1277 passed | 已闭合（实机两轮待验） |
+| 1 | pytest 收集规则 + 排除手工脚本目录 | `pytest.ini` | 1484 collected（原 1300） | 已闭合 |
+| 1 | `_analyze_with_llm` 缺失 | `backend/core/memory/emotion.py` | LLM/回退双路径断言通过 | 已闭合 |
+| 2 | Milvus COSINE 打分反转 | `backend/core/memory/milvus_lite_store.py` | 定向回归 351 passed | 已闭合（真实 Milvus 待验） |
+| 2 | 图向量 `vector_dim` AttributeError | `backend/core/graph/vectorizer.py` | `get_dimension()==1024` | 已闭合 |
+| 2 | 决策 rubric 顶层数组不兼容 | `modules/模块10_管理Agent扩展/decision_core.py` | 数组/id 双形态加载成功 | 已闭合 |
+
+关联文档：`.trae/documents/20261128_模块0_第一批非安全P0修复.md`、`.trae/documents/20261128_模块1_修复Milvus打分与图维度.md`。
+
+### 修复进度（批次 3~8，2026-11-29）
+
+| 批次 | 项 | 文件 | 验证 | 状态 |
+|---|---|---|---|---|
+| 3 | B3/B4 摘要索引口径、上限越界、长会话切片偏移 | `context/manager.py`、`session/auto_summary.py` | 定向 13 passed | 已闭合 |
+| 3 | B5 取消 aclose 上游流 / B6 gemma4 标签跨 chunk + 多工具 | `chat/stream.py`、`llm/client.py` | 定向 13 passed（含信号量归还） | 已闭合 |
+| 4 | A4 知识库存储名碰撞 + 旧库迁移 + registry key | `knowledge/manager.py`、`__init__.py`、`routers/agents.py` | 5 + 28 passed | 已闭合 |
+| 5 | A5/A6 图回退检索库/过滤、SQLiteGraphStore 全链路 agent、hybrid 签名、export 前缀 | `graph/semantic_search.py`、`memory/graph_store.py`、`graph/hybrid_query.py`、`routers/graph.py` | 3 + 274 + 15 passed | 已闭合 |
+| 6 | B8 离线归档 NameError / B9 关闭顺序 + 清理线程 skip | `api/app.py`、`memory/manager.py` | AST 断言 + 14 + 38 passed | 已闭合（实机离线归档待验） |
+| 7 | D2 设置页密钥回写 / D3 记忆分页 + 服务端搜索 / 图写操作 agent 参数 | `routers/service.py`、`routers/memory.py`、`memory/manager.py`、`SettingsPage.tsx`、`MemoriesPage.tsx`、`api/memory.ts`、`api/graph.ts` | 后端 7 + 1371 passed；tsc 通过；vitest 325 passed | 已闭合（搜索态 total 待补） |
+| 8 | A1 连接池只回收已退出线程连接 / G1 registry 异步桥 | `memory/manager.py`、`tools/registry.py` | 17 passed | 已闭合 |
+
+最终回归（批次 1~8 合计）：`pytest tests/units tests/contracts tests/contract` → **1403 passed / 0 failed**；`npx tsc --noEmit` 通过；`npx vitest run` → **22 files / 325 passed**。
+
+### 修复进度：未开始项（非安全）
+
+| 项 | 原因 | 建议 |
+|---|---|---|
+| A3 非 Weaviate 向量库 agent 签名 / Chroma 隔离 | 涉及 chroma/milvus/qdrant/weaviate 四后端 5 类方法签名与历史数据迁移 | 独立批次：先统一 base 签名，再逐后端补 metadata filter / collection 分片 |
+| E2 6 份 interface_stub 零实现 | 需改 `public/` 或补适配层，属于契约决策 | 走 s0601，人类裁决「补实现」或「降级为路由契约」 |
+| G2 jsonschema 全仓落地 | 影响所有 store 写入路径，需分批挂校验钩子 | 先在 memory/graph 写入入口试点 |
+| F2 文档失真 | README/docs/AGENTS 事实过期 | 文档批次统一校正 |
+| `plugins/context.py` 广播桥（G1 残留） | 非主链路 P1 | 与 A3 同批 |
+| C1~C5 安全项 | 人类裁决「除了安全都修」 | 挂起，待人类另行决定 |
+
+### 变更文档索引（本 note 关联）
+
+`.trae/documents/20261128_模块2_修复摘要口径与流式取消.md`、`20261128_模块11_修复知识库存储名碰撞.md`、`20261128_模块4_修复图检索与图存储agent隔离.md`、`20261128_模块0_修复离线归档与关闭顺序.md`、`20261128_模块5_修复设置Key回写与记忆分页.md`、`20261128_模块1_修复连接池跨线程关闭与工具异步桥.md`。
+
+### GN-004 交付前审查（2026-11-28，批次 3~8）
+
+- 结论：**警示放行（CAUTION-PASS），无 SOFT_BLOCK**；观察项 F-1~F-10。
+- 已处置（本轮回填）：
+  - F-1 搜索上限口径：`MemorySearchRequest` limit 上限 100→500，文档同步；search total 仍非全量，保留未闭合。
+  - F-2 >1000 活跃消息：新增 `ContextManager.get_messages_range`，`auto_summary` 改精确区间；新增单测。
+  - F-3 legacy 删除条件：仅当 agent 已有独立 slug 存储时才清理旧 safe 库/目录。
+  - F-4 回归证据：最终命令 `python -m pytest tests/units tests/contracts tests/contract -q` → **1407 passed, 1 warning in 91.00s**（2026-11-28 实跑；GN-004 审查时为 1403，回填 F-2 用例后复跑 1407）。
+  - F-6 模拟分支 shutdown 顺序已与生产 lifespan 对齐（memory_manager 最后关闭）。
+  - F-7 六份变更文档时间戳已回填为 2026-11-28 实际日期。
+- 未处置（需人类知悉）：
+  - F-5 工作区 `backend/core/paths.py` 仍为 untracked（非本轮产生），提交时需一并入库；仓库根残留 `_tmp_smoke_real_sim.py`。
+  - F-8 Weaviate 历史对象缺 `agent_id` 时检索不可见（无环境，当前不可判定）。
+  - F-9 `memory.max_memories` 达上限静默返回 None；`data_path()` 默认参数在 import 期求值。
+  - F-10 `20261128_模块0_沙盒问题修复.md` 第 6 项为过度声明，已被批次 3 实质修复，建议后续追加更正注记。
+
+### 环境/工作区提示
+
+工作区存在约 20 个非本轮产生的未提交修改（manager.py、graph.py、config/default.yaml、`backend/core/paths.py` 等），与本轮修复混存；本轮未做任何 git 提交，回滚需按文件而非按批次。
+
+### 次日交接（人类指示：今天到此为止，明天并发 subagent 一起推进）
+
+并行分组建议（单批 ≤9，依赖方向已标注）：
+
+| 组 | 内容 | 依赖 | 建议 subagent |
+|---|---|---|---|
+| 0（串行） | A3 契约冻结：统一 `VectorStoreBase` 五类方法 `agent_id` 签名，删除 manager `inspect.signature` 探测 | 无 | 主线程/s0201 风格 |
+| 1 [P] | Chroma：metadata 写入 agent_id + search/delete/get/check 过滤 + 旧数据兼容策略 | 依赖组 0 | parallel-sub-agent |
+| 2 [P] | Milvus Lite：delete/get/check 补 agent 过滤；search 去掉 default 不过滤 | 依赖组 0 | parallel-sub-agent |
+| 3 [P] | Qdrant（vector_store.py）：agent 过滤与删除作用域 | 依赖组 0 | parallel-sub-agent |
+| 4 [P] | Weaviate 适配层：与统一签名对齐 + 历史对象缺 agent_id 的兜底（F-8） | 依赖组 0 | parallel-sub-agent |
+| 5 [P] | F2 文档校正：README/docs/AGENTS 契约版本、幽灵控制服务、测试数字 | 无 | parallel-sub-agent（只改文档） |
+| 6 [P] | G2 试点：memory 写入入口挂 jsonschema 校验（graph 下一批） | 无 | parallel-sub-agent |
+| 7 [P] | `plugins/context.py` 广播桥（G1 残留） | 无 | parallel-sub-agent |
+| 8 [P] | E2 契约裁决：先 AskUserQuestion「补适配层 / 降级为路由契约」，涉及 public/ 须人类授权 | 无（裁决后才动代码） | 主线程 + GN-004 |
+
+收束要求：每组完成即跑定向测试；全部完成后串行跑 `pytest tests/units tests/contracts tests/contract -q` + `npx tsc --noEmit` + `npx vitest run`，再拉起 GN-004 复审。安全类 C1~C5 继续保持挂起。
+
+### 修复进度（2026-11-29）：组 0 + 组 1~4 + 组 5~7
+
+**做到哪了**：A3（向量库 agent 契约）、F2（文档失真）、G1（插件广播跨循环）、G2（契约校验试点）四组已落地并回归；E2 未动，等人类裁决。
+
+**为什么**：
+- A3 采用「per-agent collection + default 回退历史集合名」而非「单 collection + metadata 过滤」——三个共享后端的主键就是 `memory_id` 本身，metadata 过滤无法解决同 id 跨 agent 覆盖（写入端先删后插会删掉另一 agent 的向量）。
+- `search_similar` 的 `agent_id=None` 语义统一为「视为 default」，与 per-agent 隔离方向一致；历史数据都在 default 集合，可直接读。
+- G2 契约校验函数已就位但**不接线**：`public/schema/memory.json` 的 `type` enum 只有 3 值，现网仍写 `diary` / `conversation_summary`，接线会拦断日记与摘要。
+
+**改动清单**：
+| 组 | 文件 | 关键点 |
+|---|---|---|
+| 0（主线程） | `backend/core/memory/vector_store.py` | `VectorStoreBase` 七类方法冻结 `agent_id` 契约，docstring 写明隔离语义 |
+| 0 | `backend/core/memory/manager.py` | 删除 `inspect.signature` 探测，直接传 `agent_id` |
+| 0 | `backend/core/memory/hybrid_search.py` | 删除签名探测与 `import inspect`，透传 `agent_id or "default"` |
+| 0 | `tests/fakes/fake_vector_store.py` | `get_vector_by_id` / `check_exists` 补 `agent_id` 并按 agent 过滤 |
+| 1 | `backend/core/memory/chroma_store.py` | `_collection_name_for_agent` / `_collection_for_agent`（懒创建+缓存），五类方法作用域化 |
+| 2 | `backend/core/memory/milvus_lite_store.py` | 同上；search 去掉 `agent_id != "default"` 过滤分支 |
+| 3 | `backend/core/memory/vector_store.py`（Qdrant） | 同上；payload 补 `agent_id` |
+| 4 | `backend/core/memory/weaviate_store.py` | 仅对齐返回注解（`SyncResult` 模块级导入），命名已安全无需改 |
+| 5 | `README.md` / `PROJECT_REPORT.md` / `docs/` 6 份 | 契约 v1.3.0 / 17+14+6+13、8765 未实现、测试双口径、结构计数 |
+| 6 | `backend/core/memory/manager.py` | 新增 `_load_memory_schema` / `_validate_memory_payload`（未接线） |
+| 7 | `backend/core/plugins/context.py` | 广播改 `bind_main_loop` + `run_coroutine_threadsafe`，彻底移除 `asyncio.run` |
+
+**新增测试**：`test_chroma_agent_scope.py`（23）/`test_milvus_agent_scope.py`（17）/`test_qdrant_agent_scope.py`（19）/`test_weaviate_agent_scope.py`（38）/`test_plugin_context_broadcast.py`（12）/`test_memory_schema_validation.py`（8）。
+
+**验证证据**：`pytest tests/units tests/contracts tests/contract -q` → **1541 passed / 1 warning**（106.65s）；`npx tsc --noEmit` 无输出（通过）；`npx vitest run` → **22 文件 / 325 passed**。
+
+**未闭合项（悬空请示，需人类裁决）**：
+1. **G2 接线口径（V-20261129-01）**：`memory.json` `type` enum 与 `diary`/`conversation_summary` 冲突。选项：A 走 s0601 修订 `public/schema/memory.json` 的 enum（需授权 public/）；B 保持回退接线（现状）；C 改调用方归入 `long_term` + tags（改语义）。
+2. **E2 契约无实现（V-20261129-02）**：6 份 `public/interface_stub/*.pyi` 零实现。选项：A 补适配层（实现对齐存根）；B 降级为路由契约（改契约措辞，需授权 public/）；C 暂不处理。
+
+**本批残余限制（非阻断，GN-004 观测项，已登记备查）**：
+- A3-1 非 default agent 在旧实现下写入共享集合的向量不会自动归位；`sync_with_sqlite` 只覆盖 default agent。
+- A3-2 Chroma / Milvus / Qdrant 无 agent 集合清理入口（agent 删除时不回收 collection）。
+- A3-3 `ChromaVectorStore` / `MilvusLiteVectorStore` / `WeaviateVectorStore` 未继承 `VectorStoreBase`（仅 Qdrant 继承），契约一致性靠测试断言而非结构性拦截。
+- A3-4 `/api/vector/search` 无 `agent_id` 入参，只能查 default 集合。
+- G1-1 `bind_main_loop` 只在 `broadcast_message` 内惰性调用，启动期未绑定；工作线程「首次」广播会被丢弃（warning）。
+- F2-1 根 `AGENTS.md` 仍写 8765 与历史测试数字（受保护，需授权）；`TESTING.md` 同类失真未在授权范围。
+
+**接续入口**：人类裁决上述两项后，按裁决结果接线/适配，再跑一次全量回归 + GN-004 复审。
+
+### GN-004 审查记录（2026-11-29，只追加）
+
+- **第 1 轮（交付前审查）**：**阻断（BLOCKED）/ 无 SOFT_BLOCK**，agent id `455327d7-81b3-4771-8747-58f1c7e94342`。阻断项 B-1（A3 文档 status/最终结果/步骤 14 与 note 闭合声明矛盾）、B-2（四份文档缺「交接状态」三值段）；警示 W-1（用例数 9→8）、W-2（G2 文档 132→52）、W-3（A3 残余限制未进 note）。
+- **修正**：B-1/B-2/W-1/W-2/W-3 全部处置（补最终结果、补三值交接状态、改数字、note 增「本批残余限制」6 条与两条请示闭环追踪）。
+- **第 2 轮（完整复审）**：**警示放行（CAUTION-PASS）/ 无 SOFT_BLOCK**，agent id `f20311cf-07e8-4daa-8062-d80924a720bd`。独立复现：后端 1543 passed、前端 22 文件 325 passed、tsc exit 0、用例数 8、定向 74/97/109/52 全部一致、四后端 × 7 方法签名 28/28 一致、`public/` 与 `AGENTS.md` 无改动。
+- **复审新增观测项（已按 N-1~N-3 校正文档；N-4~N-7 记录备查）**：
+  - N-1 G1 文档「未闭合项：无」与交接状态矛盾 → 已改为 G1-1。
+  - N-2 全量数字 1541（主线程）vs 1543（GN-004 复现），差异来自同期另一工作流新增用例 → 文档已标注两次运行口径。
+  - N-3 A3 经验教训措辞过强（称三个后端「靠测试断言对齐」）→ 已改为「仅 Weaviate 有签名对齐断言，其余为行为级断言」。
+  - N-4 A3 步骤 1 残留「status: 修复中」历史口径（步骤记录，可接受）。
+  - N-5 `.trae/` 被 `.gitignore:38` 忽略，`git status` 不能作为未修改证据，后续以 mtime 核验。
+  - N-6 悬空请示 V-20261129-01/02 仍未送达人类（AskUserQuestion 工具在本环境不可用，仅文字呈递，属「当前不可判定」）。
+  - N-7 `.trae/tmp/` 下 real-sim 工作流运行产物未清理，会污染「今日改动」证据扫描。
+
+### 修复进度（2026-11-29 下午）：裁决 A/A/补 执行完毕
+
+**做到哪了**：V-20261129-01（契约 enum 修订 + 校验接线）、V-20261129-02（六个契约适配层）、V-20261129-03（插件主循环启动期绑定）三项已全部落地并回归；本批无待裁决项。
+
+**为什么**：
+- 契约放宽取值域属 PATCH：`memory.json` 的 `type` 由 3 值扩为 5 值（`diary` / `conversation_summary`），版本 1.3.0 → **1.3.1**；只有契约与实现口径一致后，写入校验才能接线（否则日记与摘要写入会被拦断）。
+- E2 选择「补适配层」而非「降级为路由契约」：保持契约的类级语义，同时不重构 6 个路由（零运行时回归面）；适配层只做参数规整 + 委托，异常原样上抛。
+- G1 启动期绑定：未经启动期绑定时，工作线程「首次」广播只能丢弃；显式绑定后首播即可回投主循环。
+
+**改动清单**：
+| 项 | 文件 | 关键点 |
+|---|---|---|
+| 契约 | `public/schema/memory.json`、`public/schema/CHANGELOG.md` | enum 5 值；新增 `[1.3.1]` PATCH 条目（人类授权） |
+| G2 接线 | `backend/core/memory/manager.py` | `write_memory` 入口启用 `_validate_memory_payload`；未知 type 抛 `ValueError` |
+| E2 适配 | `backend/api/services/{memory,agent,chat,graph,tool,anythingllm}_service.py` | 六类共 55 方法委托；延迟导入；流式方法逐块透传 + `aclose` |
+| E2 收口 | `tests/contracts/test_interface_stub.py` | 六项 locator 切到适配类；async 判定兼容异步生成器 |
+| G1 补强 | `backend/core/plugins/manager.py`、`backend/api/app.py` | `bind_main_loop` + 上下文继承；lifespan 生产/模拟双分支绑定 |
+| 文档 | `README.md`、`PROJECT_REPORT.md`、`docs/` 6 份 | 「当前契约版本」v1.3.0 → v1.3.1 + 版本历史条目 |
+
+**新增测试**：`test_{memory,agent,chat,graph,tool,anythingllm}_service_adapter.py`（6 份，含 ast 签名比对）；`test_plugin_context_broadcast.py` +3 管理器绑定用例；`test_memory_schema_validation.py` 9 用例（含 diary/摘要正向与未知 type 拒绝）。
+
+**验证证据**：`pytest tests/units tests/simulation tests/contracts tests/contract -q` → **1802 passed / 1 skipped**（118.61s，含 simulation）；`tests/contracts/test_interface_stub.py` → **481 passed**；`tsc --noEmit` → TSC_OK；`vitest run` → **22 文件 / 325 passed**。
+
+**未闭合项（非阻断，已登记）**：
+- E2-A1 `AgentService.list_agents` 契约返回 `List[Dict]` vs 路由返回 `{status, agents, total}`。
+- E2-A2 `GraphService` 404→None 语义、`traverse_*` 缺 `edges`/`visited_count`、`semantic_search` 条目形状。
+- E2-A3 契约声明的 `AgentNotFoundError` / `SessionNotFoundError` / `ToolError` 在 `backend/core/exceptions.py` 不存在（适配层原样上抛 `HTTPException`）。
+- E2-A4 路由尚未改为调用适配层（当前并存两入口）。
+- G2-A1 `POST /api/memories` 请求模型 `type` 仍为自由字符串，未知值在写入层被拒。
+- ~~G2-A2 `emotion_score` 域冲突~~ → **已闭合**：改为 `memory.emotion_intensity_scale`（默认 1.0，可调）+ 计算处 clamp 到 [0,1]，见 `.trae/documents/20261129_模块1_情绪强度系数可配置.md`。
+- A3-1~A3-4（向量库残余限制，见上节）保持不变。
+- F2-1 根 `AGENTS.md` 仍写 v1.3.0 / 8765（受保护，需授权后按 s0301 同步）。
+
+**接续入口**：E2-A1~A3 需走 s0601 统一契约与实现语义；E2-A4 可择期把路由改为调用适配层（届时删掉并存的重复入口）；`emotion_score` 待 V-20261129-04 裁决后重新纳入校验并复跑 simulation。
+
+### GN-004 审查记录（第 3 轮，2026-11-29 下午批次）
+
+- **结论：阻断（BLOCKED）+ `[SOFT_BLOCK] SB-B`**，agent id `c24de92f-aff9-48fd-a270-8537e3123d4f`。
+- **阻断项（1 项）**：`write_memory` 校验 payload 纳入 `emotion_score`，而 `emotion.py:249-251` 产出 `abs(polarity)*2.0` ∈ [0,2]、`memory.json` 声明 `maximum: 1` → `POST /api/memories` 对高情绪内容返回 400，`tests/simulation` 2 项失败；且未登记为未闭合项（假闭合）。
+- **处置**：`emotion_score` 暂从校验 payload 移除（其余字段校验保持生效），运行态恢复；复跑 `units+simulation+contracts+contract` → **1793 passed / 1 skipped**。GN-004 观测项 O-1（数字口径）、O-2（过期注释）、O-3/O-4（related_files 缺项）、O-6（F2 文档「当前版本」易误读）已处置。O-5/O-7~O-11 登记备查（`_contexts` 只增不减、`ToolService` 响应整形、`ChatService` 异常解包、graph 私有函数耦合、`[V]` 未走 AskUserQuestion 工具）。
+- **复审条件**：V-20261129-04 裁决后，重新纳入 `emotion_score` 校验、复跑全量（含 simulation）并再交 GN-004。
+
 

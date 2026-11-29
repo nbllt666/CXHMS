@@ -14,8 +14,8 @@
     },
     "type": {
       "type": "string",
-      "enum": ["permanent", "long_term", "short_term"],
-      "description": "记忆类型：permanent=永久记忆、long_term=长期记忆、short_term=短期记忆"
+      "enum": ["permanent", "long_term", "short_term", "diary", "conversation_summary"],
+      "description": "记忆类型：permanent=永久记忆、long_term=长期记忆、short_term=短期记忆、diary=日记（write_diary 工具写入）、conversation_summary=会话摘要（摘要副模型写入）"
     },
     "content": {
       "type": "string",
@@ -64,9 +64,8 @@
     "emotion_score": {
       "type": "number",
       "minimum": 0,
-      "maximum": 1,
       "default": 0.0,
-      "description": "情感强度分数 [0,1]，影响记忆持久化倾向"
+      "description": "情感强度分数（>=0，无上限）：由情绪分析极性与强度系数计算，影响记忆持久化倾向"
     },
     "permanent": {
       "type": "boolean",

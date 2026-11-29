@@ -63,15 +63,27 @@ class TextVectorizer:
         )
         return embeddings
 
+    @property
+    def dimension(self) -> int:
+        """向量维度：优先显式配置，其次取图配置真相源（weaviate.vector_dim）。"""
+        dim = getattr(self.config, "vector_dim", None)
+        if dim:
+            return int(dim)
+        try:
+            return int(get_graph_config().weaviate.vector_dim)
+        except Exception:
+            return 768
+
     def _simple_encode(self, text: str) -> np.ndarray:
         words = text.split()
-        vector = np.zeros(self.config.vector_dim, dtype=np.float32)
-        for i, word in enumerate(words[:self.config.vector_dim]):
+        dim = self.dimension
+        vector = np.zeros(dim, dtype=np.float32)
+        for i, word in enumerate(words[:dim]):
             vector[i] = int(hashlib.sha256(word.encode()).hexdigest(), 16) % 1000 / 1000.0
         return vector
 
     def get_dimension(self) -> int:
-        return self.config.vector_dim
+        return self.dimension
 
     def close(self):
         if self._model:

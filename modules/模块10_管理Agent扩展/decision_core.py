@@ -676,11 +676,24 @@ class DecisionCore:
         except OSError as exc:
             raise IOError(f"agents.json 读取失败（500）: {exc}") from exc
 
-        # agents.json 结构：{"agents": [{"agent_id": ..., "decision_rubric": ...}, ...]}
-        # 或 {"agent_id": {...}, ...} 两种兼容
-        agents_list = agents_data.get("agents", []) if isinstance(agents_data, dict) else []
+        # agents.json 结构存在三种历史形态，需全部兼容：
+        # 1) {"agents": [{"agent_id": ..., "decision_rubric": ...}, ...]}
+        # 2) 顶层数组 [{"agent_id": ...}, ...]（当前 agents.py 实际写入形态）
+        # 3) {"agent_id": {...}, ...}
+        if isinstance(agents_data, list):
+            agents_list = agents_data
+        elif isinstance(agents_data, dict):
+            agents_list = agents_data.get("agents", [])
+            if not isinstance(agents_list, list):
+                agents_list = []
+        else:
+            agents_list = []
+
         for record in agents_list:
-            if isinstance(record, dict) and record.get("agent_id") == agent_id:
+            if isinstance(record, dict) and agent_id in (
+                record.get("agent_id"),
+                record.get("id"),
+            ):
                 rubric = record.get("decision_rubric")
                 if rubric is None:
                     raise KeyError(

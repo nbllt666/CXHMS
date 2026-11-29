@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from backend.core.exceptions import ContextError
 from backend.core.logging_config import get_contextual_logger
+from backend.core.paths import data_path, resolve_data_path
 
 logger = get_contextual_logger(__name__)
 
@@ -31,17 +32,17 @@ class ContextManager:
         db_path: 会话数据库路径；其父目录用于推导上下文 JSON 存储目录
     """
 
-    def __init__(self, db_path: str = "data/sessions.db") -> None:
+    def __init__(self, db_path: str = data_path("sessions.db")) -> None:
         """初始化上下文管理器
 
         Args:
             db_path: 会话数据库路径；上下文目录取其父目录下的 context/ 子目录
-                （默认 "data/sessions.db" → "data/context"，与既有默认行为一致），
+                （默认 <数据根>/sessions.db → <数据根>/context，与既有 "data/..." 相对路径一致），
                 使 CXHMS_DATABASE_SESSIONS_DB 等路径覆盖能同步作用于上下文存储。
         """
         # 由 db_path 父目录推导上下文目录，尊重配置覆盖；用 as_posix 保持既有的
-        # 正斜杠路径字符串（默认值与历史硬编码 "data/context" 完全一致）
-        self._context_dir = Path(db_path).parent.joinpath("context").as_posix()
+        # 正斜杠路径字符串（默认值与历史硬编码 "data/context" 指向同一目录）
+        self._context_dir = Path(resolve_data_path(db_path)).parent.joinpath("context").as_posix()
         self._lock = threading.Lock()
         self._store: Dict[str, Dict] = {}
 
@@ -464,6 +465,30 @@ class ContextManager:
 
         return [dict(m) for m in sliced]
 
+    def get_messages_range(self, session_id: str, start: int, end: int) -> List[Dict]:
+        """按活跃消息索引区间 [start, end) 取消息（与 get_summarizable_range 同口径）。
+
+        F-2: `get_messages(limit)` 在活跃消息超过 limit 时只返回尾部 N 条，调用方
+        直接切片会整体偏移；摘要链路需要精确区间，且删除范围必须与摘要范围一致，
+        故提供无截断的区间读取（不复制未命中区间）。
+
+        Args:
+            session_id: 会话ID
+            start: 起始索引（含），基于「未删除消息」列表
+            end: 结束索引（不含）
+
+        Returns:
+            深拷贝的消息字典列表
+        """
+        self._validate_session_id(session_id)
+        entry = self._store.get(session_id)
+        if not entry:
+            return []
+        active = [m for m in entry["messages"] if not m.get("is_deleted", False)]
+        start = max(0, start)
+        end = max(start, end)
+        return [dict(m) for m in active[start:end]]
+
     def delete_message(self, message_id: str) -> bool:
         """找到消息标记 is_deleted=True，减少 message_count，写文件"""
         with self._lock:
@@ -735,15 +760,21 @@ class ContextManager:
             return {"start": 0, "end": 0, "total": 0, "has_unfinished_topic": False}
 
         # 优先通过 diary_summary 标记确定起始位置（替换后插入的摘要消息）
+        # 摘要始终整块插在列表头部（messages[0:0] = [...]），因此起点必须跳过
+        # 全部摘要消息：取最后一篇摘要位置 +1。若只取第一篇的 i+1，摘要篇数
+        # ≥2 时会把旧摘要重新算进可摘要区间（B3 口径错位）。
         start = 0
+        last_summary_pos = -1
         for i, m in enumerate(active):
             meta = m.get("metadata") or {}
             if m.get("content_type") == "diary_summary" or meta.get("is_diary_summary"):
-                start = i + 1
-                break
+                last_summary_pos = i
+        if last_summary_pos >= 0:
+            start = last_summary_pos + 1
 
         # 若未找到 diary_summary 标记，回退到 summarized_up_to
-        if start == 0:
+        # （该字段记录已删除的非摘要消息条数，仅在无摘要时作为起点）
+        if last_summary_pos < 0:
             summarized_up_to = entry["session"].get("summarized_up_to", 0)
             start = min(summarized_up_to, len(active))
 
@@ -775,13 +806,14 @@ class ContextManager:
 
         - 标记 [0, summarized_up_to_index) 范围内的活跃消息为已删除
         - 在消息列表头部插入多条 diary_summary 标记的摘要消息（每条摘要一篇）
-        - 更新 session["summarized_up_to"] 记录已摘要范围，避免重复摘要
+        - 更新 session["summarized_up_to"] 记录已删除的非摘要消息数，避免重复摘要
         - 持久化 session JSON 文件
 
         Args:
             session_id: 会话ID
             summary_entries: 摘要文本列表（每篇日记正文）。向后兼容：传入单个字符串时按单条处理。
-            summarized_up_to_index: 被摘要的消息数量（活跃消息索引，不含）
+            summarized_up_to_index: 可摘要边界在「活跃消息列表（含 diary_summary）」中的索引（不含）。
+                与 ``get_summarizable_range`` 返回的 start/end 同一口径。
 
         Returns:
             是否成功
@@ -789,6 +821,7 @@ class ContextManager:
         # 向后兼容：单个字符串视为单条列表
         if isinstance(summary_entries, str):
             summary_entries = [summary_entries]
+        summary_entries = [s for s in summary_entries if s]
 
         # 读取摘要保留上限配置
         try:
@@ -796,29 +829,54 @@ class ContextManager:
             max_summaries = _settings.config.context.max_summaries_in_context
         except Exception:
             max_summaries = 3
+        max_summaries = max(0, int(max_summaries))
 
+        # 新摘要篇数本身就超过上限时，只保留最新的 max_summaries 篇（B4 边界）
+        if len(summary_entries) > max_summaries:
+            logger.warning(
+                f"摘要篇数 {len(summary_entries)} 超过保留上限 {max_summaries}，仅保留最新部分"
+            )
+            summary_entries = summary_entries[-max_summaries:] if max_summaries else []
+
+        summary_messages: List[Dict] = []
         with self._lock:
             entry = self._store.get(session_id)
             if not entry:
                 return False
 
             messages = entry["messages"]
+            # 可删除的活跃消息必须排除 diary_summary：摘要是替换产物，
+            # 若计入删除范围，多次摘要后会连先前插入的摘要一起删掉。
             active_indices = [
-                i for i, m in enumerate(messages) if not m.get("is_deleted", False)
+                i
+                for i, m in enumerate(messages)
+                if not m.get("is_deleted", False)
+                and m.get("content_type") != "diary_summary"
+                and not (m.get("metadata") or {}).get("is_diary_summary")
             ]
 
-            # 标记前 summarized_up_to_index 条活跃消息为已删除
-            to_delete = min(summarized_up_to_index, len(active_indices))
-            for i in range(to_delete):
-                messages[active_indices[i]]["is_deleted"] = True
-
-            # 清理超出保留上限的旧 diary_summary
             existing_summaries = [
                 m for m in messages
                 if m.get("content_type") == "diary_summary" and not m.get("is_deleted", False)
             ]
             existing_summaries.sort(key=lambda m: m.get("created_at", ""))
-            excess_count = max(0, len(existing_summaries) + len(summary_entries) - max_summaries)
+
+            # 口径统一：summarized_up_to_index 包含活跃摘要消息，而 active_indices 不含。
+            # 先把边界换算为「非摘要消息条数」再删除，避免每轮多删 summary_count 条（B3）。
+            summary_count = len(existing_summaries)
+            to_delete = max(
+                0, min(summarized_up_to_index - summary_count, len(active_indices))
+            )
+
+            # 超出保留上限的旧摘要条数，钳制到实际存在数量（B4：防止 IndexError）
+            excess_count = min(
+                max(0, summary_count + len(summary_entries) - max_summaries),
+                summary_count,
+            )
+
+            # 校验与计算全部完成后才执行变更，避免中途异常留下半删除状态
+            for i in range(to_delete):
+                messages[active_indices[i]]["is_deleted"] = True
             for i in range(excess_count):
                 existing_summaries[i]["is_deleted"] = True
 
@@ -891,7 +949,12 @@ class ContextManager:
             messages[0:0] = summary_messages
 
             # 更新 session 元数据
-            entry["session"]["summarized_up_to"] = summarized_up_to_index
+            # summarized_up_to 记录「累计已删除的非摘要消息条数」：无摘要标记时，
+            # get_summarizable_range 以它为回退起点，与 active_indices 同口径。
+            entry["session"]["summarized_up_to"] = min(
+                entry["session"].get("summarized_up_to", 0) + to_delete,
+                len(active_indices),
+            )
             entry["session"]["message_count"] = sum(
                 1 for m in messages if not m.get("is_deleted", False)
             )

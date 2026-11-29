@@ -3,6 +3,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Dict, List, Optional
 
+import threading
+
 from backend.core.logging_config import get_contextual_logger
 from backend.core.memory.decay import (
     RELEVANCE_SOURCE_SEARCH,
@@ -10,6 +12,28 @@ from backend.core.memory.decay import (
 )
 
 logger = get_contextual_logger(__name__)
+
+# 复用 MemoryRouter 实例：每次对话都新建会重复构造 HybridSearch / DecayCalculator，
+# 也让 HybridSearch 内的查询向量缓存失效。key 用管理器与向量库的身份，重初始化后自然重建。
+_SHARED_ROUTERS: Dict[tuple, "MemoryRouter"] = {}
+_SHARED_ROUTERS_LOCK = threading.Lock()
+
+
+def get_shared_router(memory_manager, vector_store=None, embedding_model=None) -> "MemoryRouter":
+    """获取（或创建）与当前记忆管理器绑定的共享 MemoryRouter。"""
+    key = (id(memory_manager), id(vector_store) if vector_store is not None else 0)
+    with _SHARED_ROUTERS_LOCK:
+        router = _SHARED_ROUTERS.get(key)
+        if router is None:
+            router = MemoryRouter(
+                memory_manager=memory_manager,
+                vector_store=vector_store,
+                embedding_model=embedding_model,
+            )
+            if len(_SHARED_ROUTERS) >= 4:
+                _SHARED_ROUTERS.clear()
+            _SHARED_ROUTERS[key] = router
+        return router
 
 
 @dataclass
@@ -234,7 +258,17 @@ class MemoryRouter:
         try:
             limit = options.get("limit", 50)
 
-            if self.hybrid_search and query:
+            # 混合检索开关由配置驱动：关闭时退回纯关键词检索，避免「开关无效」
+            try:
+                from config.settings import settings
+
+                hybrid_enabled = bool(
+                    getattr(settings.config.memory, "hybrid_search_enabled", True)
+                )
+            except Exception:
+                hybrid_enabled = True
+
+            if self.hybrid_search and query and hybrid_enabled:
                 from backend.core.memory.hybrid_search import HybridSearchOptions
 
                 search_options = HybridSearchOptions(

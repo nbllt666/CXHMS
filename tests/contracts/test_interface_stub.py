@@ -41,35 +41,37 @@ _PUBLIC_STUB_DIR = Path(__file__).resolve().parents[2] / "public" / "interface_s
 #   backend_class: 类名（kind="class" 时使用）
 #   kind: "class" 或 "module"
 STUB_BACKEND_LOCATOR: Dict[str, Dict[str, str]] = {
+    # 2026-11-29（E2 裁决 A）：6 个路由级服务契约补适配层实现，
+    # 契约校验目标由「路由模块同名函数」切换为「backend/api/services 适配类」。
     "MemoryService": {
-        "backend_module": "backend.core.memory.manager",
-        "backend_class": "MemoryManager",
+        "backend_module": "backend.api.services.memory_service",
+        "backend_class": "MemoryService",
         "kind": "class",
     },
     "AgentService": {
-        "backend_module": "backend.api.routers.agents",
-        "backend_class": None,
-        "kind": "module",
+        "backend_module": "backend.api.services.agent_service",
+        "backend_class": "AgentService",
+        "kind": "class",
     },
     "ChatService": {
-        "backend_module": "backend.api.routers.chat",
-        "backend_class": None,
-        "kind": "module",
+        "backend_module": "backend.api.services.chat_service",
+        "backend_class": "ChatService",
+        "kind": "class",
     },
     "GraphService": {
-        "backend_module": "backend.api.routers.graph",
-        "backend_class": None,
-        "kind": "module",
+        "backend_module": "backend.api.services.graph_service",
+        "backend_class": "GraphService",
+        "kind": "class",
     },
     "ToolService": {
-        "backend_module": "backend.api.routers.tools",
-        "backend_class": None,
-        "kind": "module",
+        "backend_module": "backend.api.services.tool_service",
+        "backend_class": "ToolService",
+        "kind": "class",
     },
     "AnythingLLMService": {
-        "backend_module": "backend.api.routers.anythingllm",
-        "backend_class": None,
-        "kind": "module",
+        "backend_module": "backend.api.services.anythingllm_service",
+        "backend_class": "AnythingLLMService",
+        "kind": "class",
     },
     # RADIX-Lite 新增（Task 0-6，2026-07-16 补全 locator）
     "AgentToolsV2": {
@@ -221,7 +223,9 @@ def _get_backend_signature(callable_obj: Callable) -> Dict[str, Any]:
         if param.annotation is not inspect.Parameter.empty:
             annotations[name] = param.annotation
     returns = sig.return_annotation if sig.return_annotation is not inspect.Signature.empty else None
-    is_async = inspect.iscoroutinefunction(callable_obj)
+    is_async = inspect.iscoroutinefunction(callable_obj) or inspect.isasyncgenfunction(
+        callable_obj
+    )
     return {
         "args": args,
         "n_defaults": n_defaults,

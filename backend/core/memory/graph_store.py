@@ -153,6 +153,9 @@ class SQLiteGraphStore(GraphStoreBase):
     def __init__(self, graph_database):
         from backend.core.graph import GraphDatabase
         self._db: GraphDatabase = graph_database
+        # A6: 图库实例所属 agent 作为所有节点/边/遍历调用的默认作用域，
+        # 否则非 default agent 的数据会落到 agent_id='default' 列
+        self._agent_id: str = graph_database.agent_id
 
     def _node_type(self, library: GraphLibrary, entity_type: str) -> str:
         return f"{library.value}_{entity_type}"
@@ -224,7 +227,7 @@ class SQLiteGraphStore(GraphStoreBase):
             properties=properties,
             text_content=entity.name,
         )
-        node = self._db.nodes.create(node_create)
+        node = self._db.nodes.create(node_create, agent_id=self._agent_id)
         return self._entity_from_node(node, library)
 
     def create_relation(self, relation: Relation, library: GraphLibrary) -> Relation:
@@ -249,14 +252,14 @@ class SQLiteGraphStore(GraphStoreBase):
             properties=properties,
             text_content=f"{relation.from_entity} {relation.relation_type} {relation.to_entity}",
         )
-        edge = self._db.edges.create(edge_create)
+        edge = self._db.edges.create(edge_create, agent_id=self._agent_id)
         return self._relation_from_edge(edge)
 
     def get_entity(self, entity_id: str, library: GraphLibrary) -> Entity | None:
         resolved_id = self._resolve_entity_id(entity_id, library)
         if resolved_id is None:
             return None
-        node = self._db.nodes.get(resolved_id)
+        node = self._db.nodes.get(resolved_id, agent_id=self._agent_id)
         if node is None:
             return None
         return self._entity_from_node(node, library)
@@ -268,7 +271,9 @@ class SQLiteGraphStore(GraphStoreBase):
         if resolved_id is None:
             return []
         direction = "both"
-        neighbors = self._db.traversal.get_neighbors(resolved_id, max_depth=depth, direction=direction)
+        neighbors = self._db.traversal.get_neighbors(
+            resolved_id, max_depth=depth, direction=direction, agent_id=self._agent_id
+        )
         entities = []
         for node, edges in neighbors:
             if relation_type is not None:
@@ -287,7 +292,9 @@ class SQLiteGraphStore(GraphStoreBase):
         end_id = self._resolve_entity_id(end_entity_id, library)
         if start_id is None or end_id is None:
             return []
-        paths = self._db.traversal.all_paths(start_id, end_id, max_length=max_depth)
+        paths = self._db.traversal.all_paths(
+            start_id, end_id, max_length=max_depth, agent_id=self._agent_id
+        )
         result = []
         for path in paths:
             path_entities = []
@@ -304,14 +311,16 @@ class SQLiteGraphStore(GraphStoreBase):
         if resolved_id is None:
             return False
         if hard:
-            self._db.nodes.delete(resolved_id, cascade=True)
+            self._db.nodes.delete(resolved_id, cascade=True, agent_id=self._agent_id)
         else:
             from backend.core.graph.models import NodeUpdate
-            node = self._db.nodes.get(resolved_id)
+            node = self._db.nodes.get(resolved_id, agent_id=self._agent_id)
             if node:
                 existing_props = dict(node.properties or {})
                 existing_props["deleted"] = True
-                self._db.nodes.update(resolved_id, NodeUpdate(properties=existing_props))
+                self._db.nodes.update(
+                    resolved_id, NodeUpdate(properties=existing_props), agent_id=self._agent_id
+                )
         return True
 
     def delete_relation(self, from_entity: str, to_entity: str, relation_type: str, library: GraphLibrary, hard: bool = False) -> bool:
@@ -320,16 +329,20 @@ class SQLiteGraphStore(GraphStoreBase):
         if from_id is None or to_id is None:
             return False
         edge_type = self._edge_type(library, relation_type)
-        edges = self._db.edges.search(relation_type=edge_type, source_id=from_id, limit=100)
+        edges = self._db.edges.search(
+            relation_type=edge_type, source_id=from_id, limit=100, agent_id=self._agent_id
+        )
         for edge in edges.items:
             if edge.target_id == to_id:
                 if hard:
-                    self._db.edges.delete(edge.id)
+                    self._db.edges.delete(edge.id, agent_id=self._agent_id)
                 else:
                     from backend.core.graph.models import EdgeUpdate
                     existing_props = dict(edge.properties or {})
                     existing_props["deleted"] = True
-                    self._db.edges.update(edge.id, EdgeUpdate(properties=existing_props))
+                    self._db.edges.update(
+                        edge.id, EdgeUpdate(properties=existing_props), agent_id=self._agent_id
+                    )
                 return True
         return False
 
@@ -338,12 +351,14 @@ class SQLiteGraphStore(GraphStoreBase):
         if resolved_id is None:
             return None
         from backend.core.graph.models import NodeUpdate
-        node = self._db.nodes.get(resolved_id)
+        node = self._db.nodes.get(resolved_id, agent_id=self._agent_id)
         if node is None:
             return None
         existing_props = dict(node.properties or {})
         existing_props.update(updates)
-        node = self._db.nodes.update(resolved_id, NodeUpdate(properties=existing_props))
+        node = self._db.nodes.update(
+            resolved_id, NodeUpdate(properties=existing_props), agent_id=self._agent_id
+        )
         if node is None:
             return None
         return self._entity_from_node(node, library)
@@ -354,23 +369,31 @@ class SQLiteGraphStore(GraphStoreBase):
         if from_id is None or to_id is None:
             return None
         edge_type = self._edge_type(library, relation_type)
-        edges = self._db.edges.search(relation_type=edge_type, source_id=from_id, limit=100)
+        edges = self._db.edges.search(
+            relation_type=edge_type, source_id=from_id, limit=100, agent_id=self._agent_id
+        )
         for edge in edges.items:
             if edge.target_id == to_id:
                 from backend.core.graph.models import EdgeUpdate
                 existing_props = dict(edge.properties or {})
                 existing_props.update(updates)
-                updated = self._db.edges.update(edge.id, EdgeUpdate(properties=existing_props))
+                updated = self._db.edges.update(
+                    edge.id, EdgeUpdate(properties=existing_props), agent_id=self._agent_id
+                )
                 if updated:
                     return self._relation_from_edge(updated)
         return None
 
     def get_stats(self, library: GraphLibrary) -> dict:
         node_type_prefix = f"{library.value}_"
-        result = self._db.nodes.search(node_type=None, limit=10000)
+        result = self._db.nodes.search(
+            node_type=None, limit=10000, agent_id=self._agent_id
+        )
         node_count = sum(1 for n in result.items if n.type.startswith(node_type_prefix))
         edge_type_prefix = f"{library.value}_"
-        edge_result = self._db.edges.search(relation_type=None, limit=10000)
+        edge_result = self._db.edges.search(
+            relation_type=None, limit=10000, agent_id=self._agent_id
+        )
         edge_count = sum(1 for e in edge_result.items if e.relation_type.startswith(edge_type_prefix))
         return {
             "library": library.value,
@@ -380,15 +403,22 @@ class SQLiteGraphStore(GraphStoreBase):
 
     def export(self, library: GraphLibrary) -> dict:
         node_type_prefix = f"{library.value}_"
-        result = self._db.nodes.search(node_type=node_type_prefix, limit=10000)
+        # search 的 node_type 为精确匹配，前缀筛选必须在 Python 侧完成
+        result = self._db.nodes.search(
+            node_type=None, limit=10000, agent_id=self._agent_id
+        )
         entities = []
         for node in result.items:
-            entities.append(self._entity_from_node(node, library))
+            if node.type.startswith(node_type_prefix):
+                entities.append(self._entity_from_node(node, library))
         edge_type_prefix = f"{library.value}_"
-        edge_result = self._db.edges.search(relation_type=edge_type_prefix, limit=10000)
+        edge_result = self._db.edges.search(
+            relation_type=None, limit=10000, agent_id=self._agent_id
+        )
         relations = []
         for edge in edge_result.items:
-            relations.append(self._relation_from_edge(edge))
+            if edge.relation_type.startswith(edge_type_prefix):
+                relations.append(self._relation_from_edge(edge))
         return {
             "library": library.value,
             "entities": [{"id": e.entity_id, "name": e.name, "type": e.entity_type, "properties": e.properties} for e in entities],

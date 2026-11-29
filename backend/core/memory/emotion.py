@@ -1,3 +1,4 @@
+import json
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
@@ -120,6 +121,42 @@ class EmotionAnalyzer:
         self._cache[cache_key] = result
         return result
 
+    async def _analyze_with_llm(self, text: str, context: str = "") -> EmotionResult:
+        """调用 LLM 分析情绪；解析失败或调用异常时回退规则法，保证 analyze() 不中断。"""
+        prompt = (
+            "分析下面文本的情绪，只输出一个 JSON 对象，不要任何解释或代码块标记。\n"
+            '格式：{"polarity": -1.0~1.0, "intensity": 0.0~1.0, '
+            '"emotion_type": "joy|sadness|anger|fear|surprise|neutral", '
+            '"confidence": 0.0~1.0, "keywords": ["关键词"]}\n'
+            f"上下文：{context or '无'}\n文本：{text}"
+        )
+        try:
+            response = await self.llm_client.chat(
+                messages=[{"role": "user", "content": prompt}], stream=False
+            )
+            if hasattr(response, "content"):
+                raw = response.content or ""
+            elif isinstance(response, dict):
+                raw = response.get("content", "") or ""
+            else:
+                raw = str(response)
+
+            match = re.search(r"\{.*\}", raw, re.S)
+            if not match:
+                raise ValueError("LLM 返回中未找到 JSON 对象")
+            data = json.loads(match.group(0))
+
+            return EmotionResult(
+                polarity=max(-1.0, min(1.0, float(data.get("polarity", 0.0)))),
+                intensity=max(0.0, min(1.0, float(data.get("intensity", 0.0)))),
+                emotion_type=str(data.get("emotion_type", "neutral")),
+                confidence=max(0.0, min(1.0, float(data.get("confidence", 0.5)))),
+                keywords=[str(k) for k in data.get("keywords", [])][:10],
+            )
+        except Exception as e:
+            logger.warning(f"LLM 情绪分析失败，回退规则法: {e}")
+            return self._analyze_with_rules(text)
+
     def _analyze_with_rules(self, text: str) -> EmotionResult:
         text = text.lower()
         raw_tokens = re.findall(r"[a-zA-Z]+|[\u4e00-\u9fff]", text)
@@ -209,9 +246,27 @@ class EmotionAnalyzer:
         result = self._analyze_with_rules(text)
         return result.polarity * result.intensity
 
+    def _get_intensity_scale(self) -> float:
+        """读取情绪强度系数配置（函数内 import 规避循环导入）
+
+        默认 1.0；旧配置文件缺少该键时回退默认值，不抛异常。
+        """
+        try:
+            from config.settings import settings
+
+            scale = float(getattr(settings.config.memory, "emotion_intensity_scale", 1.0))
+        except Exception:
+            scale = 1.0
+        return scale if scale > 0 else 1.0
+
     def get_intensity_for_decay(self, text: str) -> float:
+        """情绪强度（用于衰减/召回加权），值域 [0, +∞)
+
+        结果 = |polarity| × 配置系数。契约不设上限（emotion_score 仅要求 >=0），
+        因此高强度文本在系数放大时可以超过 1；默认系数 1.0 时值域仍为 [0,1]。
+        """
         result = self._analyze_with_rules(text)
-        return abs(result.polarity) * 2.0
+        return abs(result.polarity) * self._get_intensity_scale()
 
     def clear_cache(self):
         self._cache.clear()

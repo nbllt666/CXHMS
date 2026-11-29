@@ -1,12 +1,12 @@
 # CXHMS (晨曦人格化记忆系统) 详细技术文档
 
-> **文档版本**: v3.0.0 | **最后更新**: 2026-07-17
+> **文档版本**: v3.0.0 | **最后更新**: 2026-11-29
 
 ## 项目概述
 
 CXHMS (CX-O History & Memory Service) 是一个基于 FastAPI 的智能记忆管理平台，提供完整的记忆存储、语义搜索、自动归档、多模型对话、ACP 协议通信、图数据库、CXFC 插件协议、工具调用，以及 **RADIX-Lite 管理 Agent 扩展**（模板引擎 / 多模态管线 / 蒸馏服务 / 决策核心）能力。该项目采用前后端分离架构，后端使用 Python + FastAPI，前端使用 React + TypeScript。
 
-RADIX-Lite 子系统（契约版本 v1.2.0，spec `add-management-agent-radix` 于 2026-07-16 闭合）在原有 15 个核心服务（`backend/core/` 下 13 个子模块 + Model Router + Service State）之上新增 4 个子模块（模块7-10），使 CXHMS 业务模块从 7 个扩展到 11 个，从被动记忆系统升级为可自主决策、多轮蒸馏、多模态理解的智能体记忆平台。
+RADIX-Lite 子系统（契约版本 v1.3.0，spec `add-management-agent-radix` 于 2026-07-16 闭合）在原有核心服务（`backend/core/` 下 17 个子模块 + Model Router + Service State）之上新增 4 个子模块（模块7-10），使 CXHMS 业务模块从 7 个扩展到 12 个（模块11 独立知识库为 v1.3.0 新增），从被动记忆系统升级为可自主决策、多轮蒸馏、多模态理解的智能体记忆平台。
 
 ## 系统架构
 
@@ -200,7 +200,7 @@ WebSocket 管理系统位于 `backend/core/websocket/`，负责 WebSocket 连接
 
 ### 15. API 路由系统
 
-FastAPI 应用包含 17 个路由模块：
+FastAPI 应用包含 19 个路由模块：
 - `chat.py`: 处理聊天对话请求（支持Agent和多模态）
 - `memory.py`: 处理记忆 CRUD 操作、批量操作、语义搜索、决策化写入（write-with-decision / rejected-content）
 - `context.py`: 处理会话和消息管理
@@ -217,6 +217,9 @@ FastAPI 应用包含 17 个路由模块：
 - `backup.py`: 处理备份恢复
 - `websocket.py`: 处理 WebSocket 连接
 - `admin.py`: 处理管理员功能
+- `memory_chat.py`: 处理记忆管理 Agent 对话（`/api/memory-chat`）
+- `anythingllm.py`: AnythingLLM 兼容层（`/api/anythingllm`）
+- `knowledge.py`: 独立知识库（`/api/knowledge`，v1.3.0）
 
 RADIX-Lite 蒸馏服务作为独立 FastAPI 子服务运行在端口 8011，提供 4 个 API 端点（`/api/radix/distillation/*`）。
 
@@ -447,7 +450,7 @@ RADIX-Lite 是 spec `add-management-agent-radix`（2026-07-16 闭合）引入的
 
 **主后端客户端**（端口8001）：封装所有主后端 API 调用，包括记忆 CRUD、聊天发送（支持流式接收）、会话管理、ACP 操作、工具管理、决策化写入（write-with-decision / rejected-content）等。内置缓存和重试机制，支持 SSE 流式响应。
 
-**控制服务客户端**（端口8765）：封装控制服务 API 调用，包括图数据库 API、向量数据库 API、CXFC API、配置 API 等。
+**控制服务客户端**（端口8765，**未实现**）：仅为历史占位（`controlClient` / `getControlServiceHealth()`）；`backend/control_service.py` 不存在，启停方法已抛 `Control service removed`。图数据库 API、向量数据库 API、CXFC API、配置 API 实际均由主后端客户端（8001）调用。
 
 两个客户端均使用 Axios 发送 HTTP 请求，支持请求拦截器和响应拦截器。
 
@@ -610,13 +613,15 @@ Settings 类采用单例模式，使用 PyYAML 解析配置文件。配置类使
 
 ### 测试统计合计
 
+> **口径说明**：下表为 2026-07-17 历史统计；最近一次验证（2026-11-08，模块11 交付，见 `AGENTS.md` §2.6 第 10 条）为 `tests/contract + tests/contracts + tests/units` **1093 passed / 0 skipped**、`tests/e2e` **50 passed / 12 skipped**、前端 vitest **325 passed（22 文件）**。
+
 | 套件 | 数量 | 位置 |
 |------|------|------|
-| 后端单元测试 | 753 passed | `tests/units/` + `tests/simulation/` |
-| RADIX-Lite 单元测试 | 262 passed | `tests/contract/` |
-| 接口契约测试 | 437 passed | `tests/contracts/` |
-| E2E 测试 | 37 passed | `tests/e2e/` |
-| **合计** | **1489 passed** | — |
+| 后端单元测试 | 753 passed（2026-07-17 历史） | `tests/units/` + `tests/simulation/` |
+| RADIX-Lite 单元测试 | 262 passed（2026-07-17 历史） | `tests/contract/` |
+| 接口契约测试 | 437 passed（2026-07-17 历史） | `tests/contracts/` |
+| E2E 测试 | 37 passed（2026-07-17 历史） | `tests/e2e/` |
+| **合计** | **1489 passed（2026-07-17 历史口径）** | — |
 
 ### 前端测试
 
@@ -642,28 +647,33 @@ Settings 类采用单例模式，使用 PyYAML 解析配置文件。配置类使
 
 ## 契约版本
 
-当前三层契约版本：**v1.2.0**（2026-07-16）
+当前三层契约版本：**v1.3.1**（2026-11-29）
 
-契约资产清单（v1.2.0 累计）：
-- **13 份数据契约** (`public/schema/`)：JSON Schema (draft-07+)
+契约资产清单（v1.3.0 累计）：
+- **17 份数据契约** (`public/schema/`)：JSON Schema (draft-07+)
   - v1.0.0：memory.json / agent.json / message.json / tool.json / error.json（5 份）
   - v1.0.1：graph_node.json / graph_edge.json（2 份）
-  - v1.1.0：anythingllm_workspace.json / openai_chat_completion.json（2 份）
+  - v1.1.0：anythingllm_document.json / anythingllm_workspace.json / openai_chat_completion.json（3 份）
   - v1.2.0：distillation_session / multimodal_artifact / template_registry / storage_decision / distillation_log / agent_config_v2（6 份）
-- **13 份接口契约** (`public/interface_stub/`)：.pyi 存根
+  - v1.3.0：knowledge.json（1 份）
+- **14 份接口契约** (`public/interface_stub/`)：.pyi 存根
   - v1.0.0：memory_service / chat_service / agent_service / tool_service / graph_service（5 份）
-  - v1.1.0：anythingllm_service（1 份）
+  - v1.1.0：anythingllm_service / anythingllm_document_service（2 份）
   - v1.2.0：distillation_service / template_engine / multimodal_pipeline / decision_core / memory_manager_v2 / agent_tools_v2（6 份）
-- **5 份配置契约** (`public/config_template/`)：JSON Schema（含默认值）
+  - v1.3.0：knowledge_service.pyi（1 份）
+- **6 份配置契约** (`public/config_template/`)：JSON Schema（含默认值）
   - v1.0.0：llm_config / vector_config / system_config（3 份）
+  - v1.1.0：anythingllm_document_config（1 份）
   - v1.2.0：radix_config.json（1 份，5 段）
-- **12 份预生成 Mock** (`public/pre_generated_mock/`)：对应接口的默认 Mock 实现
+  - v1.3.0：knowledge_config.json（1 份）
+- **13 份预生成 Mock** (`public/pre_generated_mock/`)：对应接口的默认 Mock 实现（含包 `__init__.py`）
   - v1.0.0：5 份
   - v1.2.0：6 份（RADIX-Lite 对应接口）+ 1 份 anythingllm
+  - v1.3.0：mock_knowledge_service（1 份）
 
 契约变更历史详见 [public/schema/CHANGELOG.md](../public/schema/CHANGELOG.md)。
 
 ---
 
 *文档版本: v3.0.0*
-*最后更新: 2026-07-17*
+*最后更新: 2026-11-29*

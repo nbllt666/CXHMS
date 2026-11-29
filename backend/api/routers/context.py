@@ -86,6 +86,20 @@ async def clear_session_messages(session_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.delete("/context/sessions/all")
+async def clear_all_sessions():
+    """删除所有会话和消息（必须注册在 /{session_id} 之前，否则 all 会被当作 session_id）"""
+    from backend.dependencies import get_context_manager
+
+    try:
+        context_mgr = get_context_manager()
+        count = context_mgr.clear_all_sessions()
+
+        return {"status": "success", "message": f"已删除 {count} 个会话", "deleted_count": count}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.delete("/context/sessions/{session_id}")
 async def delete_session(session_id: str):
     from backend.dependencies import get_context_manager
@@ -100,20 +114,6 @@ async def delete_session(session_id: str):
         return {"status": "success", "message": "会话删除成功"}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.delete("/context/sessions/all")
-async def clear_all_sessions():
-    """删除所有会话和消息"""
-    from backend.dependencies import get_context_manager
-
-    try:
-        context_mgr = get_context_manager()
-        count = context_mgr.clear_all_sessions()
-
-        return {"status": "success", "message": f"已删除 {count} 个会话", "deleted_count": count}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

@@ -1,6 +1,6 @@
 # CXHMS 项目总览
 
-> **文档版本**: v3.0.0 | **最后更新**: 2026-07-17
+> **文档版本**: v3.0.0 | **最后更新**: 2026-11-29
 
 ## 项目简介
 
@@ -44,7 +44,7 @@ CXHMS (晨曦人格化记忆系统, CX-O History & Memory Service) 是一个基�
 - **规则体系**: `.trae/rules/rules-0..6.md`（7 个核心规则文件）
 - **技能矩阵**: `.trae/skills/`（s0101-s0602 全生命周期 Skill）
 - **GN-004 独立审查**: 交付前 6 维度审查
-- **三层契约**: `public/`（13 schema + 13 .pyi + 5 config + 12 mock，v1.2.0）
+- **三层契约**: `public/`（17 schema + 14 .pyi + 6 config + 13 mock，v1.3.1）
 - **变更追踪**: `.trae/documents/`（rules-6 闸门）
 
 ## 核心功能列表
@@ -134,20 +134,21 @@ CXHMS (晨曦人格化记忆系统, CX-O History & Memory Service) 是一个基�
 
 - 零外部依赖（FakeLLMClient + FakeEmbeddingModel + InMemoryVectorStore）
 - 确定性 + 语义性（n-gram 词袋使向量检索真实有效）
-- 1489 passed（753 后端单测 + 262 RADIX-Lite + 437 契约 + 37 E2E）
+- 1489 passed（753 后端单测 + 262 RADIX-Lite + 437 契约 + 37 E2E，2026-07-17 历史统计）；最近一次验证（2026-11-08）为 `tests/contract + tests/contracts + tests/units` 1093 passed（见 `AGENTS.md` §2.6 第 10 条）
 
 ## 项目结构优势
 
 ### 1. 模块化设计
 
-11 个业务模块按「模块N_中文名」组织：
+12 个业务模块按「模块N_中文名」组织：
 - 模块0_全局调度面板 ~ 模块6_辅助服务（原有）
 - 模块7_模板引擎 ~ 模块10_管理Agent扩展（RADIX-Lite v1.2.0 新增）
+- 模块11_独立知识库（v1.3.0 新增）
 
 ### 2. 契约优先
 
 - `public/` 目录为只读契约载体
-- 13 schema + 13 .pyi + 5 config + 12 pre_generated_mock
+- 17 schema + 14 .pyi + 6 config + 13 pre_generated_mock（v1.3.1）
 - 契约变更走 s0601 流程
 
 ### 3. 双文档体系
@@ -164,11 +165,11 @@ CXHMS (晨曦人格化记忆系统, CX-O History & Memory Service) 是一个基�
 
 ## 当前状态
 
-- **版本**: v3.0.0（2026-07-17）
-- **契约版本**: v1.2.0（2026-07-16）
-- **测试统计**: 1489 passed
+- **版本**: v3.0.0（2026-07-17；文档事实校正 2026-11-29）
+- **契约版本**: v1.3.1（2026-11-29）
+- **测试统计**: 1489 passed（2026-07-17 历史）；最近一次验证 2026-11-08 为 1093 passed
 - **RADIX-Lite spec**: `add-management-agent-radix` 已闭合（2026-07-16）
-- **模块数**: 11 个
+- **模块数**: 12 个
 - **AC 范式**: v6 全生命周期闭合
 
 ## 相关文档

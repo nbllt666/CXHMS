@@ -65,8 +65,9 @@ async def trigger_session_summary(
             return False
 
         # 获取待摘要的消息
-        messages = context_manager.get_messages(session_id, limit=1000)
-        to_summarize = messages[start:end]
+        # F-2/B3: 按活跃消息索引精确取区间——get_messages(limit) 超限时只返回尾部，
+        # 直接切片会偏移，且「未进入摘要 prompt 的消息」仍会被计入删除范围
+        to_summarize = context_manager.get_messages_range(session_id, start, end)
 
         if not to_summarize:
             return False

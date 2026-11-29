@@ -486,3 +486,71 @@ async def test_b3_exception_handler_returns_correct_response():
     assert response3.status_code == 400
     data3 = json.loads(response3.body)
     assert data3["error_code"] == "VALIDATION_ERROR"
+
+
+# --------------------------------------------------------------------------- #
+# B9: 清理线程超时后跳过其连接
+# --------------------------------------------------------------------------- #
+
+
+def test_b9_shutdown_skips_alive_cleanup_thread_connection(memory_manager, monkeypatch):
+    """B9: MemoryCleanup 线程 join 超时后必须纳入 skip_ids。
+
+    回归断言：修复前 ``_cleanup_thread.join(timeout=5)`` 超时后未把线程 ident
+    传给 ``close_all_connections``，其 SQLite 连接仍被并发关闭。
+    """
+
+    class _AliveThread:
+        ident = 424242
+
+        def is_alive(self):
+            return True
+
+        def join(self, timeout=None):
+            return None
+
+    captured = {}
+    monkeypatch.setattr(memory_manager, "_cleanup_thread", _AliveThread())
+    monkeypatch.setattr(memory_manager, "_join_dedup_threads", lambda timeout=5: [])
+    monkeypatch.setattr(
+        memory_manager,
+        "close_all_connections",
+        lambda skip_thread_ids=None: captured.update(skip=set(skip_thread_ids or ())),
+    )
+    monkeypatch.setattr(memory_manager, "_vector_store", None)
+
+    memory_manager.shutdown()
+
+    assert 424242 in captured["skip"]
+
+
+# --------------------------------------------------------------------------- #
+# A1: 连接池只回收已退出线程的连接
+# --------------------------------------------------------------------------- #
+
+
+def test_a1_cleanup_only_reclaims_dead_thread_connections(memory_manager):
+    """A1: 清理任务不得关闭存活线程（含当前线程）的连接。"""
+    import threading
+
+    conn = memory_manager._get_connection()
+    tid = threading.get_ident()
+    assert tid in memory_manager._connection_pool
+
+    dead_conn = sqlite3.connect(":memory:")
+    dead_tid = 2_000_000_001  # 不可能与存活线程 ident 冲突
+    memory_manager._connection_pool[dead_tid] = {
+        "connection": dead_conn,
+        "last_used": 0,
+    }
+    # 模拟当前线程连接「很久未使用」：修复前会被按 last_used 关闭
+    memory_manager._connection_pool[tid]["last_used"] = 0
+
+    memory_manager._cleanup_idle_connections()
+
+    assert tid in memory_manager._connection_pool, "存活线程的连接不得被清理任务关闭"
+    assert dead_tid not in memory_manager._connection_pool, "已退出线程的连接应被回收"
+    # 当前线程连接仍可正常执行（未被并发 close）
+    assert conn.execute("SELECT 1").fetchone()[0] == 1
+
+    memory_manager.close_all_connections()

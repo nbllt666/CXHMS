@@ -11,6 +11,7 @@ import aiosqlite
 
 from backend.core.exceptions import DatabaseError, MemoryOperationError, VectorStoreError
 from backend.core.logging_config import get_contextual_logger
+from backend.core.paths import data_path, resolve_data_path
 
 try:
     import orjson
@@ -41,8 +42,8 @@ class AsyncMemoryManager:
     所有数据库操作均为异步
     """
 
-    def __init__(self, db_path: str = "data/memories.db", vector_size: int = 768):
-        self.db_path = db_path
+    def __init__(self, db_path: str = data_path("memories.db"), vector_size: int = 768):
+        self.db_path = resolve_data_path(db_path)
         self.vector_size = vector_size
         self._pool: Optional[aiosqlite.Connection] = None
         self._pool_lock = asyncio.Lock()
@@ -632,7 +633,7 @@ class AsyncMemoryManager:
                 logger.info("AsyncMemoryManager 连接池已关闭")
 
 
-async def get_async_memory_manager(db_path: str = "data/memories.db") -> AsyncMemoryManager:
+async def get_async_memory_manager(db_path: str = data_path("memories.db")) -> AsyncMemoryManager:
     manager = AsyncMemoryManager(db_path=db_path)
     await manager.initialize()
     return manager

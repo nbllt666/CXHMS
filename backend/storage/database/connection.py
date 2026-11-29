@@ -8,13 +8,17 @@ from typing import Any, Dict, List, Optional
 import aiosqlite
 
 from backend.core.logging_config import get_contextual_logger
+from backend.core.paths import data_path, resolve_data_path
 
 logger = get_contextual_logger(__name__)
 
 
 class AsyncConnectionPool:
-    def __init__(self, db_path: str = "data/memories.db", min_size: int = 5, max_size: int = 20):
-        self.db_path = db_path
+    def __init__(
+        self, db_path: str = data_path("memories.db"), min_size: int = 5, max_size: int = 20
+    ):
+        # 配置中的 "data/..." 路径跟随数据根（CXHMS_DATA_DIR），避免沙盒写入真实仓库
+        self.db_path = resolve_data_path(db_path)
         self.min_size = min_size
         self.max_size = max_size
         self._pool: List[aiosqlite.Connection] = []
@@ -101,8 +105,9 @@ class AsyncConnectionPool:
 
 
 class SyncConnectionPool:
-    def __init__(self, db_path: str = "data/memories.db", pool_size: int = 10):
-        self.db_path = db_path
+    def __init__(self, db_path: str = data_path("memories.db"), pool_size: int = 10):
+        # 配置中的 "data/..." 路径跟随数据根（CXHMS_DATA_DIR），避免沙盒写入真实仓库
+        self.db_path = resolve_data_path(db_path)
         self.pool_size = pool_size
         self._connections: Dict[int, sqlite3.Connection] = {}
         import threading

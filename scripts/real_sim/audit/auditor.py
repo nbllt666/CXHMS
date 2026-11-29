@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import httpx
@@ -26,6 +27,9 @@ REQUEST_TIMEOUT_S = 180.0
 MAX_ATTEMPTS = 2  # 首次 + 坏 JSON 重试 1 次
 DEFAULT_JUDGE_MODEL = "audit-judge"
 COUNT_KEYS = ("contradictions", "ooc", "misuse", "conflicts")
+
+# 复用系统证书上下文：httpx 默认每次新建连接池都会加载 certifi（本机约 7s）
+_SSL_CONTEXT = ssl.create_default_context()
 
 
 # --------------------------------------------------------------------------- #
@@ -138,15 +142,29 @@ def _parse_json_text(text: str) -> Dict[str, Any]:
 
 
 def _post_chat(url: str, body: Dict[str, Any]) -> Any:
-    """单次评审请求（单独抽函数，便于测试替换）。"""
-    return httpx.post(url, json=body, timeout=REQUEST_TIMEOUT_S)
+    """单次评审请求（单独抽函数，便于测试替换）。
+
+    ``trust_env=False`` 避免走系统代理；``verify=_SSL_CONTEXT`` 复用系统证书上下文，
+    避免 httpx 每次加载 certifi 造成秒级停顿。
+    """
+    return httpx.post(
+        url,
+        json=body,
+        timeout=REQUEST_TIMEOUT_S,
+        trust_env=False,
+        verify=_SSL_CONTEXT,
+    )
 
 
 def _request_payload(
     materials: Mapping[str, Any], config: Any
 ) -> Tuple[Dict[str, Any], Dict[str, int], str, str]:
     """调用评审模型，返回 ``(payload, tokens, model, parse_error)``。"""
-    model = str(getattr(config, "audit_model", "") or DEFAULT_JUDGE_MODEL)
+    model = str(
+        getattr(config, "audit_model", "")
+        or getattr(config, "llm_model", "")
+        or DEFAULT_JUDGE_MODEL
+    )
     base_url = str(getattr(config, "llm_base_url", "") or "").rstrip("/")
     url = f"{base_url}/v1/chat/completions"
     body = {
@@ -166,9 +184,20 @@ def _request_payload(
     for attempt in range(MAX_ATTEMPTS):
         try:
             response = _post_chat(url, body)
-            data = response.json()
-        except Exception as exc:  # 网络/解码异常同样只重试一次，不阻断长跑
+        except Exception as exc:  # 网络异常同样只重试一次，不阻断长跑
             last_error = f"{type(exc).__name__}: {exc}"
+            continue
+        status = getattr(response, "status_code", None)
+        if status is not None and status != 200:
+            last_error = (
+                f"评审服务返回 HTTP {status}："
+                f"{str(getattr(response, 'text', '') or '')[:160]}"
+            )
+            continue
+        try:
+            data = response.json()
+        except Exception as exc:  # 非 JSON（代理页/网关错误页）
+            last_error = f"{type(exc).__name__}: 响应不是 JSON"
             continue
 
         usage = (data or {}).get("usage") or {}
@@ -215,7 +244,11 @@ def audit_cycle(
     counts: Dict[str, int] = {key: 0 for key in COUNT_KEYS}
     evidence: List[Dict[str, Any]] = []
     tokens: Dict[str, int] = {"prompt": 0, "completion": 0}
-    model = str(getattr(config, "audit_model", "") or DEFAULT_JUDGE_MODEL)
+    model = str(
+        getattr(config, "audit_model", "")
+        or getattr(config, "llm_model", "")
+        or DEFAULT_JUDGE_MODEL
+    )
     parse_error = ""
 
     if dry_run:

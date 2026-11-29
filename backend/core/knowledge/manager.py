@@ -7,7 +7,9 @@
 
 隔离规则（spec「独立存储与 Per-Agent 隔离」）：
 - default：`data/knowledge.db`、`data/knowledge_files/default/`、`CXHMSKnowledge`
-- 其他：`data/knowledge_{safe}.db`、`data/knowledge_files/{safe}/`、`CXHMSKnowledge_{safe}`
+- 其他：`data/knowledge_{slug}.db`、`data/knowledge_files/{slug}/`、`CXHMSKnowledge_{safe}`
+- `slug` = `agent_storage_slug(agent_id)`（可读前缀 + sha1[:8]，保证唯一）；
+  `safe` 为有损清洗值，仅用于 collection 命名与旧路径推导。
 - `agent_id` 原始值入数据列；文件名/目录/collection 只使用清洗值。
 
 default 保护：`KnowledgeRegistry.close_agent` / `close_all` 不得删除主 collection。
@@ -54,6 +56,9 @@ def safe_agent_id(agent_id: Any) -> str:
     - `default` / 空值返回 `default`；
     - 非字母数字下划线替换为 `_`；
     - 清洗后不以字母或下划线开头时补 `agent_` 前缀。
+
+    注意：本函数是有损映射（`a-b` 与 `a_b` 都会变成 `a_b`），仅用于展示与
+    旧路径推导；存储命名必须使用 `agent_storage_slug` 以保证唯一性。
     """
     raw = str(agent_id or "").strip()
     if not raw or raw == DEFAULT_AGENT_ID:
@@ -64,6 +69,30 @@ def safe_agent_id(agent_id: Any) -> str:
     if not (cleaned[0].isalpha() or cleaned[0] == "_"):
         cleaned = f"agent_{cleaned}"
     return cleaned
+
+
+def agent_storage_slug(agent_id: Any) -> str:
+    """生成唯一且文件安全的 agent 存储片段（可读前缀 + sha1 摘要）。
+
+    与 `safe_agent_id` 的有损清洗不同，这里追加原始 agent_id 的 sha1 前 8 位，
+    避免 `a-b`/`a_b`、`中文助手`/`日文助手` 等清洗后碰撞的 agent 共用同一
+    SQLite 库、文件目录或注册表项。
+
+    Args:
+        agent_id: 原始 agent 标识
+
+    Returns:
+        `default`（default/空值）或 `{可读前缀}_{sha1[:8]}`
+    """
+    raw = str(agent_id or "").strip()
+    if not raw or raw == DEFAULT_AGENT_ID:
+        return DEFAULT_AGENT_ID
+    cleaned = _AGENT_ID_RE.sub("_", raw).strip("_")
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8]
+    prefix = cleaned[:24] or "agent"
+    if not (prefix[0].isalpha() or prefix[0] == "_"):
+        prefix = f"agent_{prefix}"
+    return f"{prefix}_{digest}"
 
 
 def is_default_agent(agent_id: Any) -> bool:
@@ -93,7 +122,7 @@ class KnowledgeManager:
             KnowledgeStoreError: 存储初始化失败（503）
         """
         self.agent_id = str(agent_id or DEFAULT_AGENT_ID)
-        self._safe_agent_id = safe_agent_id(self.agent_id)
+        self._safe_agent_id = agent_storage_slug(self.agent_id)
         self.is_default = self._safe_agent_id == DEFAULT_AGENT_ID
         self.config = load_knowledge_config(dict(config or {}))
 
@@ -106,6 +135,11 @@ class KnowledgeManager:
             resolve_project_path(str(self.config["files_dir"])),
             DEFAULT_AGENT_ID if self.is_default else self._safe_agent_id,
         )
+
+        # 旧版有损命名（safe_agent_id）→ 唯一 slug：首次访问时接管旧库/旧目录
+        if not self.is_default:
+            self._migrate_legacy_storage(db_dir, prefix)
+
         os.makedirs(self.files_root, exist_ok=True)
 
         self.store = KnowledgeStore(self.db_path)
@@ -121,6 +155,49 @@ class KnowledgeManager:
     # ------------------------------------------------------------------ #
     # 内部辅助
     # ------------------------------------------------------------------ #
+    def _migrate_legacy_storage(self, db_dir: str, prefix: str) -> None:
+        """把旧版 `safe_agent_id` 命名的库/目录迁移到唯一 slug 命名。
+
+        旧命名是有损映射（`a-b` 与 `a_b` 均为 `a_b`），可能导致多个 agent
+        共用同一份库。新命名文件不存在而旧文件存在时整体改名接管；
+        改名失败（旧库被其他进程/管理器占用）时保留旧库并告警，本 agent 以
+        新库启动，隔离优先于继续共享旧数据。
+        """
+        legacy = safe_agent_id(self.agent_id)
+        if legacy == self._safe_agent_id:
+            return
+
+        legacy_db = os.path.join(db_dir, f"{prefix}_{legacy}.db")
+        if os.path.exists(legacy_db) and not os.path.exists(self.db_path):
+            try:
+                for suffix in ("", "-wal", "-shm"):
+                    src = f"{legacy_db}{suffix}"
+                    if os.path.exists(src):
+                        os.replace(src, f"{self.db_path}{suffix}")
+                logger.info("知识库旧命名迁移完成: %s -> %s", legacy_db, self.db_path)
+            except OSError as exc:
+                logger.warning(
+                    "知识库旧命名迁移失败（保留旧库，以新库启动）: %s -> %s, %s",
+                    legacy_db,
+                    self.db_path,
+                    exc,
+                )
+
+        legacy_files = os.path.join(
+            resolve_project_path(str(self.config["files_dir"])), legacy
+        )
+        if os.path.isdir(legacy_files) and not os.path.isdir(self.files_root):
+            try:
+                os.replace(legacy_files, self.files_root)
+                logger.info("知识库旧文件目录迁移完成: %s -> %s", legacy_files, self.files_root)
+            except OSError as exc:
+                logger.warning(
+                    "知识库旧文件目录迁移失败（保留旧目录）: %s -> %s, %s",
+                    legacy_files,
+                    self.files_root,
+                    exc,
+                )
+
     def _ensure_enabled(self) -> None:
         """知识库总开关关闭时统一抛 503。"""
         if not self.config.get("enabled", True):
@@ -749,7 +826,7 @@ class KnowledgeRegistry:
 
     def get_manager(self, agent_id: str = DEFAULT_AGENT_ID) -> KnowledgeManager:
         """获取（必要时创建）指定 agent 的管理器。"""
-        key = safe_agent_id(agent_id)
+        key = agent_storage_slug(agent_id)
         with self._lock:
             manager = self._managers.get(key)
             if manager is None:
@@ -763,7 +840,7 @@ class KnowledgeRegistry:
 
     def remove_manager(self, agent_id: str = DEFAULT_AGENT_ID) -> None:
         """关闭并移除指定 agent 的管理器（不删除向量 collection）。"""
-        key = safe_agent_id(agent_id)
+        key = agent_storage_slug(agent_id)
         with self._lock:
             manager = self._managers.pop(key, None)
         if manager is not None:
@@ -771,7 +848,7 @@ class KnowledgeRegistry:
 
     def close_agent(self, agent_id: str = DEFAULT_AGENT_ID) -> None:
         """关闭指定 agent 的管理器并清理其向量 collection（default 受保护）。"""
-        key = safe_agent_id(agent_id)
+        key = agent_storage_slug(agent_id)
         with self._lock:
             manager = self._managers.pop(key, None)
         if manager is None:

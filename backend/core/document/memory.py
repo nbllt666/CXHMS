@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Dict, Optional
 
 from backend.core.document.parser import MAX_DOCUMENT_SIZE, parse_document
+from backend.core.paths import resolve_data_path
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +71,8 @@ class DocumentMemoryManager:
         self.memory_manager = memory_manager
         self.config = self._load_config(config_path)
 
-        # 解析 db_path 为绝对路径（相对项目根）
-        db_path = self.config["db_path"]
+        # 解析 db_path 为绝对路径（data 前缀 → 当前数据根，其余相对路径锚定项目根）
+        db_path = resolve_data_path(self.config["db_path"])
         if not os.path.isabs(db_path):
             db_path = os.path.join(_PROJECT_ROOT, db_path)
 

@@ -104,6 +104,27 @@ async def create_backup(request: CreateBackupRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# 静态路径必须注册在 /backups/{backup_id} 之前，否则会被路径参数抢先匹配
+@router.get("/backups/stats", response_model=BackupStatsResponse)
+async def get_backup_stats():
+    """获取备份统计"""
+    try:
+        manager = get_backup_manager()
+        stats = manager.get_stats()
+
+        return BackupStatsResponse(
+            total_backups=stats.total_backups,
+            full_backups=stats.full_backups,
+            incremental_backups=stats.incremental_backups,
+            total_size=stats.total_size,
+            oldest_backup=stats.oldest_backup.isoformat() if stats.oldest_backup else None,
+            latest_backup=stats.latest_backup.isoformat() if stats.latest_backup else None,
+        )
+    except Exception as e:
+        logger.error(f"获取备份统计失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.get("/backups/{backup_id}", response_model=BackupResponse)
 async def get_backup(backup_id: str):
     """获取备份详情"""
@@ -167,26 +188,6 @@ async def delete_backup(backup_id: str):
         raise
     except Exception as e:
         logger.error(f"删除备份失败: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.get("/backups/stats", response_model=BackupStatsResponse)
-async def get_backup_stats():
-    """获取备份统计"""
-    try:
-        manager = get_backup_manager()
-        stats = manager.get_stats()
-
-        return BackupStatsResponse(
-            total_backups=stats.total_backups,
-            full_backups=stats.full_backups,
-            incremental_backups=stats.incremental_backups,
-            total_size=stats.total_size,
-            oldest_backup=stats.oldest_backup.isoformat() if stats.oldest_backup else None,
-            latest_backup=stats.latest_backup.isoformat() if stats.latest_backup else None,
-        )
-    except Exception as e:
-        logger.error(f"获取备份统计失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 

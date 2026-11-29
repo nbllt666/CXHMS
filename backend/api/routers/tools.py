@@ -11,6 +11,31 @@ logger = get_contextual_logger(__name__)
 router = APIRouter()
 
 
+def _builtin_tools_dict() -> Dict[str, Dict]:
+    """内置工具的字段视图。
+
+    内置工具强制开启且不写入 tool_registry（见 backend/core/tools/builtin.py），
+    因此路由层需要单独合并，才能与聊天链路的可见工具保持一致。
+    """
+    from backend.core.tools.builtin import get_builtin_tools
+    from backend.core.tools.registry import Tool
+
+    result: Dict[str, Dict] = {}
+    for item in get_builtin_tools():
+        func = item.get("function", {})
+        name = func.get("name")
+        if not name:
+            continue
+        result[name] = Tool(
+            name=name,
+            description=func.get("description", ""),
+            parameters=func.get("parameters", {}),
+            enabled=True,
+            category="builtin",
+        ).to_dict()
+    return result
+
+
 class ToolRegisterRequest(BaseModel):
     """工具注册请求"""
 
@@ -90,6 +115,10 @@ async def list_tools(
 
     try:
         tools = tool_registry.list_tools_dict(enabled_only, include_builtin)
+
+        # 合并内置工具：内置工具不注册到注册表，但必须对 /api/tools 可见
+        for name, builtin_tool in _builtin_tools_dict().items():
+            tools.setdefault(name, builtin_tool)
 
         # 按 category 过滤
         if category:
@@ -194,14 +223,22 @@ async def get_tool_stats():
 @router.post("/tools/call")
 async def execute_tool(request: ToolCallRequest):
     """调用工具"""
+    from backend.core.tools.builtin import BUILTIN_TOOL_NAMES, call_builtin_tool_async
     from backend.core.tools.registry import tool_registry
 
     try:
+        # 内置工具不在注册表中，与聊天链路一致改走 BuiltinTools 执行
+        if request.name in BUILTIN_TOOL_NAMES:
+            result = await call_builtin_tool_async(request.name, request.arguments)
         # 必须用异步版本，避免阻塞事件循环——见变更文档 20260714_模块0_修复async上下文同步工具调用死锁
-        result = await tool_registry.call_tool_async(request.name, request.arguments)
+        else:
+            result = await tool_registry.call_tool_async(request.name, request.arguments)
+
         if not result["success"]:
             raise HTTPException(status_code=400, detail=result["error"])
         return result
+    except HTTPException:
+        raise
     except ToolError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -511,9 +548,15 @@ async def get_tool(name: str):
     try:
         tool = tool_registry.get_tool(name)
         if not tool:
-            raise HTTPException(status_code=404, detail="工具不存在")
+            # 注册表未命中时回退到内置工具
+            builtin_tool = _builtin_tools_dict().get(name)
+            if not builtin_tool:
+                raise HTTPException(status_code=404, detail="工具不存在")
+            return {"status": "success", "tool": builtin_tool}
 
         return {"status": "success", "tool": tool.to_dict()}
+    except HTTPException:
+        raise
     except ToolError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

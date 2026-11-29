@@ -415,12 +415,12 @@ async def chat(request: ChatRequest):
         # 4. 检索记忆（如果启用）
         memory_context = None
         if agent_config.get("use_memory", True) and memory_mgr:
-            from backend.core.memory.router import MemoryRouter
+            from backend.core.memory.router import get_shared_router
 
-            router = MemoryRouter(
-                memory_manager=memory_mgr,
-                vector_store=getattr(memory_mgr, "_vector_store", None),
-                embedding_model=getattr(memory_mgr, "_embedding_model", None),
+            router = get_shared_router(
+                memory_mgr,
+                getattr(memory_mgr, "_vector_store", None),
+                getattr(memory_mgr, "_embedding_model", None),
             )
             routing_result = await router.route(
                 query=request.message,
@@ -619,12 +619,12 @@ async def stream_chat(request: ChatRequest):
                 async def _retrieve_memory():
                     if not (agent_config.get("use_memory", True) and memory_mgr):
                         return None
-                    from backend.core.memory.router import MemoryRouter
+                    from backend.core.memory.router import get_shared_router
 
-                    router = MemoryRouter(
-                        memory_manager=memory_mgr,
-                        vector_store=getattr(memory_mgr, "_vector_store", None),
-                        embedding_model=getattr(memory_mgr, "_embedding_model", None),
+                    router = get_shared_router(
+                        memory_mgr,
+                        getattr(memory_mgr, "_vector_store", None),
+                        getattr(memory_mgr, "_embedding_model", None),
                     )
                     routing_result = await router.route(
                         query=request.message,
@@ -852,7 +852,9 @@ async def memory_agent_stream_chat(request: MemoryAgentChatRequest):
 
         # 5. 加载历史上下文（在 add_message 之前加载，避免当前用户消息重复）
         history_limit = agent_config.get("history_limit", 50)
-        history_context = context_mgr.get_message_history(agent_id="memory-agent", limit=history_limit)
+        history_context = context_mgr.get_messages(
+            session_id=session_id, limit=history_limit, offset=0
+        )
 
         # 6. 构建消息列表（包含历史上下文）
         messages = []

@@ -1,6 +1,6 @@
 # CXHMS 模块详解
 
-> **文档版本**: v3.0.0 | **最后更新**: 2026-07-17
+> **文档版本**: v3.0.0 | **最后更新**: 2026-11-29
 >
 > 本文为 CXHMS 后端模块、API 路由、前端实现、RADIX-Lite 子系统与测试体系的精简目录。完整实现细节请参考对应源码文件与 `public/interface_stub/` 下的接口契约存根。项目总览见 [PROJECT_OVERVIEW.md](./PROJECT_OVERVIEW.md)，架构见 [ARCHITECTURE.md](./ARCHITECTURE.md)，契约变更见 [public/schema/CHANGELOG.md](../public/schema/CHANGELOG.md)。
 
@@ -8,7 +8,7 @@
 
 ## 一、模块总览
 
-CXHMS 采用 AC 范式 v6 的模块化架构，业务模块区位于 `modules/`，共 11 个模块。模块 0-6 为既有核心系统，模块 7-10 为 RADIX-Lite v1.2.0（2026-07-16 闭合）新增的管理 Agent 扩展子系统。
+CXHMS 采用 AC 范式 v6 的模块化架构，业务模块区位于 `modules/`，共 12 个模块。模块 0-6 为既有核心系统，模块 7-10 为 RADIX-Lite v1.2.0（2026-07-16 闭合）新增的管理 Agent 扩展子系统，模块 11 为独立知识库（v1.3.0，2026-11-01）。
 
 | 模块编号 | 模块名称 | 模块职责 | RADIX-Lite |
 |---------|---------|---------|:----------:|
@@ -23,15 +23,16 @@ CXHMS 采用 AC 范式 v6 的模块化架构，业务模块区位于 `modules/`�
 | 模块8 | 多模态管线 | 3 worker 多模态预处理 + 模态融合 + 降级 | ✅ v1.2.0 新增 |
 | 模块9 | 蒸馏服务 | 7 状态机多轮蒸馏 + 4 API 端点 | ✅ v1.2.0 新增 |
 | 模块10 | 管理Agent扩展 | 6 决策点自主决策 + 8 工具方法 + rubric 驱动 | ✅ v1.2.0 新增 |
+| 模块11 | 独立知识库 | per-agent 知识库 + 多模态解析 + 向量/FTS 混合检索 | — （v1.3.0 新增） |
 
-### 三层契约总览（v1.2.0）
+### 三层契约总览（v1.3.1）
 
 | 契约层 | 位置 | 数量 |
 |--------|------|------|
-| 数据契约（JSON Schema draft-07+） | `public/schema/` | 13 份 |
-| 接口契约（.pyi 存根） | `public/interface_stub/` | 13 份 |
-| 配置契约（JSON Schema） | `public/config_template/` | 5 份（含 `radix_config.json`） |
-| 预生成 Mock | `public/pre_generated_mock/` | 12 份 |
+| 数据契约（JSON Schema draft-07+） | `public/schema/` | 17 份 |
+| 接口契约（.pyi 存根） | `public/interface_stub/` | 14 份 |
+| 配置契约（JSON Schema） | `public/config_template/` | 6 份（含 `radix_config.json` / `knowledge_config.json`） |
+| 预生成 Mock | `public/pre_generated_mock/` | 13 份（含包 `__init__.py`） |
 
 > 详见 [public/schema/CHANGELOG.md](../public/schema/CHANGELOG.md)。
 
@@ -39,7 +40,7 @@ CXHMS 采用 AC 范式 v6 的模块化架构，业务模块区位于 `modules/`�
 
 ## 二、API 路由系统
 
-FastAPI 应用包含 17 个路由模块，挂载于 `backend/api/routers/`。所有 API 返回 JSON，包含 `status` 字段表示请求状态。RADIX-Lite 蒸馏服务为独立子服务，挂载于端口 8011（见 §模块9）。
+FastAPI 应用包含 19 个路由模块，挂载于 `backend/api/routers/`。所有 API 返回 JSON，包含 `status` 字段表示请求状态。RADIX-Lite 蒸馏服务为独立子服务，挂载于端口 8011（见 §模块9）。
 
 ### 路由文件总览
 
@@ -62,6 +63,8 @@ FastAPI 应用包含 17 个路由模块，挂载于 `backend/api/routers/`。所
 | websocket.py | `/ws` | WebSocket 连接 | 实时通信、提醒推送 |
 | admin.py | `/api/admin` | 管理员功能 | — |
 | anythingllm.py | `/api/anythingllm` | AnythingLLM 兼容层（v1.1.0） | workspace / chat_completion |
+| memory_chat.py | `/api/memory-chat` | 记忆管理 Agent 对话 | POST /api/memory-chat, GET /api/memory-chat/sessions/{session_id}, GET /api/memory-chat/commands |
+| knowledge.py | `/api/knowledge` | 独立知识库（v1.3.0） | 8 端点（health / upload / entries / items / search / documents） |
 
 ### 聊天流程
 
@@ -82,7 +85,7 @@ FastAPI 应用包含 17 个路由模块，挂载于 `backend/api/routers/`。所
 
 ### 定位
 
-项目级调度与进度监控入口，**无业务逻辑**。负责 11 个模块之间的协同调度、进度汇总与状态可视化。
+项目级调度与进度监控入口，**无业务逻辑**。负责 12 个模块之间的协同调度、进度汇总与状态可视化。
 
 ### 核心文件
 
@@ -94,7 +97,7 @@ FastAPI 应用包含 17 个路由模块，挂载于 `backend/api/routers/`。所
 
 ### 依赖关系
 
-- 依赖全部 11 个模块的状态元信息（只读）
+- 依赖全部 12 个模块的状态元信息（只读）
 - 不被任何业务模块依赖
 
 ### 测试统计
@@ -367,7 +370,7 @@ Zustand，主要 store：
 ### API 客户端（双客户端架构）
 
 - **主后端客户端**（端口 8001）：记忆 CRUD、聊天发送（流式）、会话管理、ACP、工具管理；内置缓存和重试，支持 SSE
-- **控制服务客户端**（端口 8765）：图数据库、向量数据库、CXFC、配置 API
+- **控制服务客户端**（端口 8765，**未实现**）：`controlClient` 与 `getControlServiceHealth()` 为历史占位；`backend/control_service.py` 不存在，启停方法已抛 `Control service removed`。图数据库、向量数据库、CXFC、配置 API 实际均由主后端客户端（8001）调用。
 
 均使用 Axios，支持请求/响应拦截器。
 
@@ -377,12 +380,12 @@ i18next + react-i18next + i18next-browser-languagedetector，默认 zh-CN，支�
 
 ### 依赖关系
 
-- 依赖全部后端 API（端口 8001 + 8765 + 8011）
+- 依赖全部后端 API（端口 8001 + 8011；8765 控制服务未实现）
 - 不被任何后端模块依赖
 
 ### 测试统计
 
-- 前端单元测试：19 文件 / 299 项（Vitest + React Testing Library）
+- 前端单元测试：22 文件 / 325 项（Vitest + React Testing Library，2026-11-08 验证，见 `AGENTS.md` §2.6 第 10 条）
 - Playwright E2E：2 文件
 
 ---
@@ -720,15 +723,17 @@ RADIX-Lite 管理 Agent 扩展，实现 `DecisionCore`（6 决策点自主决策
 
 ### 测试统计总览
 
+> **口径说明**：下表前 4 行与合计为 2026-07-17 历史统计；最近一次验证（2026-11-08，见 `AGENTS.md` §2.6 第 10 条）为 `tests/contract + tests/contracts + tests/units` **1093 passed / 0 skipped**、`tests/e2e` **50 passed / 12 skipped**、前端 vitest **325 passed（22 文件）**。
+
 | 套件 | 数量 | 位置 |
 |------|------|------|
-| 后端单元测试 | 753 passed | `tests/units/` + `tests/simulation/` |
-| RADIX-Lite 单元测试 | 262 passed | `tests/contract/` |
-| 接口契约测试 | 437 passed | `tests/contracts/` |
-| E2E 测试 | 37 passed | `tests/e2e/` |
-| 前端单元测试 | 19 文件 / 299 项 | `frontend/src/` |
+| 后端单元测试 | 753 passed（2026-07-17 历史） | `tests/units/` + `tests/simulation/` |
+| RADIX-Lite 单元测试 | 262 passed（2026-07-17 历史） | `tests/contract/` |
+| 接口契约测试 | 437 passed（2026-07-17 历史） | `tests/contracts/` |
+| E2E 测试 | 37 passed（2026-07-17 历史） | `tests/e2e/` |
+| 前端单元测试 | 22 文件 / 325 项（2026-11-08 验证） | `frontend/src/` |
 | Playwright E2E | 2 文件 | `frontend/e2e/` |
-| **合计** | **1489 passed** | — |
+| **合计** | **1489 passed（2026-07-17 历史口径）** | — |
 
 ### RADIX-Lite 测试套件明细（v1.2.0 新增）
 
@@ -813,4 +818,4 @@ LLM 端到端测试框架（8 个文件），验证 LLM 集成完整性与正确
 
 *文档版本: v3.0.0*
 
-*最后更新: 2026-07-17*
+*最后更新: 2026-11-29*

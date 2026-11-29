@@ -20,6 +20,7 @@ import glob
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -104,13 +105,80 @@ def _assign_days(records: Sequence[Dict[str, Any]], day_range: Sequence[int]) ->
         record["day"] = int(round(start + ratio * (end - start)))
 
 
-def _export_payload(
-    db_dir: str, cycle: int, day_range: Sequence[int]
-) -> Dict[str, Any]:
-    """从快照副本中抽取 messages / memories / summaries（摘要消息不重复计入对话）。"""
+def _context_records(
+    sandbox_data_dir: str,
+) -> tuple:
+    """读取 ``data/context/*.json`` 的会话消息与摘要（上下文管理器用 JSON 持久化）。
+
+    SQLite 快照里没有对话（``context/`` 是 JSON），若只导出 ``*.db``，审计会拿到
+    0 段对话，评审模型只能给出「无法判断」。因此冻结快照时必须一并导出。
+
+    Returns:
+        ``(messages, summaries, files)``；``files`` 为被读取的 JSON 绝对路径。
+    """
     messages: List[Dict[str, Any]] = []
-    memories: List[Dict[str, Any]] = []
     summaries: List[Dict[str, Any]] = []
+    files: List[str] = []
+    context_dir = os.path.join(sandbox_data_dir, "context")
+    for path in sorted(glob.glob(os.path.join(context_dir, "*.json"))):
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle) or {}
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        session = data.get("session") if isinstance(data.get("session"), dict) else {}
+        session_id = str(session.get("id") or os.path.basename(path))
+        origin = "context/" + os.path.basename(path)
+        for raw in data.get("messages") or []:
+            if not isinstance(raw, dict):
+                continue
+            if str(raw.get("content_type") or "") == "diary_summary":
+                continue
+            item = dict(raw)
+            item.setdefault("session_id", session_id)
+            item["source_db"] = origin
+            messages.append(item)
+        summary_text = str(session.get("summary") or "").strip()
+        if summary_text:
+            summaries.append(
+                {
+                    "id": f"summary-{session_id}",
+                    "session_id": session_id,
+                    "content": summary_text,
+                    "content_type": "summary",
+                    "created_at": session.get("updated_at") or session.get("created_at"),
+                    "source_db": origin,
+                }
+            )
+        files.append(path)
+    return messages, summaries, files
+
+
+def _export_payload(
+    db_dir: str,
+    cycle: int,
+    day_range: Sequence[int],
+    context_messages: Optional[Sequence[Dict[str, Any]]] = None,
+    context_summaries: Optional[Sequence[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """从快照副本中抽取 messages / memories / summaries（摘要消息不重复计入对话）。
+
+    Args:
+        db_dir: 快照内的 ``db/`` 目录。
+        cycle: 周期号。
+        day_range: 周期天数区间。
+        context_messages: 来自 ``context/*.json`` 的对话消息（SQLite 中不存在）。
+        context_summaries: 来自会话 JSON 的摘要。
+    """
+    messages: List[Dict[str, Any]] = [
+        dict(item) for item in (context_messages or []) if isinstance(item, dict)
+    ]
+    memories: List[Dict[str, Any]] = []
+    summaries: List[Dict[str, Any]] = [
+        dict(item) for item in (context_summaries or []) if isinstance(item, dict)
+    ]
     db_files: List[str] = []
 
     for path in sampler._list_databases(db_dir):
@@ -165,6 +233,7 @@ def freeze_snapshot(
     """
     target_dir = os.path.join(snapshot_root, f"cycle_{int(cycle)}")
     db_dir = os.path.join(target_dir, "db")
+    context_target = os.path.join(target_dir, "context")
     os.makedirs(db_dir, exist_ok=True)
 
     databases: List[Dict[str, Any]] = []
@@ -183,7 +252,15 @@ def freeze_snapshot(
             }
         )
 
-    export = _export_payload(db_dir, cycle, day_range)
+    # 对话与摘要存放在 data/context/*.json（非 SQLite），必须随快照一起冻结
+    context_messages, context_summaries, context_files = _context_records(sandbox_data_dir)
+    for source in context_files:
+        os.makedirs(context_target, exist_ok=True)
+        shutil.copy2(source, os.path.join(context_target, os.path.basename(source)))
+
+    export = _export_payload(
+        db_dir, cycle, day_range, context_messages, context_summaries
+    )
     with open(os.path.join(target_dir, "export.json"), "w", encoding="utf-8") as handle:
         json.dump(export, handle, ensure_ascii=False, indent=2)
 
@@ -198,6 +275,7 @@ def freeze_snapshot(
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "sandbox_data_dir": os.path.abspath(sandbox_data_dir),
         "databases": databases,
+        "context_files": [os.path.abspath(path) for path in context_files],
         "rows": {
             "messages": len(export["messages"]),
             "memories": len(export["memories"]),

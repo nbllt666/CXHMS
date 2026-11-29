@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,9 @@ from urllib.parse import urlparse
 import httpx
 
 from scripts.real_sim.contracts import RealSimConfig, ServiceHandle
+
+# 复用系统证书上下文：httpx 默认每次新建 Client 都会加载 certifi（本机约 7s）
+_SSL_CONTEXT = ssl.create_default_context()
 
 # 路径锚点：scripts/real_sim/service.py -> 仓库根
 _MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -324,7 +328,7 @@ def _wait_until_ready(
     """轮询健康检查直到后端就绪；超时抛异常并附带日志最后 40 行。"""
     urls = [handle.base_url + path for path in HEALTH_PATHS]
     deadline = time.monotonic() + timeout_s
-    with httpx.Client(timeout=5.0, trust_env=False) as client:
+    with httpx.Client(timeout=5.0, trust_env=False, verify=_SSL_CONTEXT) as client:
         while True:
             process = handle.process
             if process is not None and process.poll() is not None:

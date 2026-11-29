@@ -7,12 +7,13 @@ import asyncio
 import threading
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from backend.core.logging_config import get_contextual_logger
 
-if TYPE_CHECKING:
-    from .vector_store import SyncResult
+# 与 VectorStoreBase.sync_with_sqlite 使用同一 SyncResult 类型对象（非字符串注解），
+# 保证返回类型注解与冻结签名逐字一致（weaviate_store 不被 vector_store 模块级导入，无循环风险）。
+from .vector_store import SyncResult
 
 logger = get_contextual_logger(__name__)
 
@@ -222,8 +223,8 @@ class WeaviateVectorStore:
         limit: int = 10,
         memory_type: str = None,
         min_score: float = 0.5,
-        filters: Dict = None,
         agent_id: str = "default",
+        filters: Dict = None,
     ) -> List[Dict]:
         """在 per-agent collection 中搜索相似向量"""
         if not self._client:
@@ -458,10 +459,9 @@ class WeaviateVectorStore:
             logger.error(f"删除 per-agent collection 失败 (agent_id={agent_id}): {e}")
             return False
 
-    async def sync_with_sqlite(self, sqlite_manager, last_sync_time: str = None) -> "SyncResult":
+    async def sync_with_sqlite(self, sqlite_manager, last_sync_time: str = None) -> SyncResult:
         """与 SQLite 同步数据（并行处理）"""
         import asyncio
-        from .vector_store import SyncResult
 
         if not self._client:
             return SyncResult(errors=1, details=["Weaviate 不可用"])

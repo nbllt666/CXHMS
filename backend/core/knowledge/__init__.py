@@ -22,6 +22,7 @@ from backend.core.knowledge.manager import (
     DEFAULT_AGENT_ID,
     KnowledgeManager,
     KnowledgeRegistry,
+    agent_storage_slug,
     is_default_agent,
     safe_agent_id,
 )
@@ -46,6 +47,7 @@ __all__ = [
     "KnowledgeVectorIndex",
     "ParseError",
     "ParseResult",
+    "agent_storage_slug",
     "chunk_text",
     "is_default_agent",
     "load_knowledge_config",

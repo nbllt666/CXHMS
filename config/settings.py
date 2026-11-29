@@ -615,6 +615,11 @@ class MemoryConfig:
     archive_enabled: bool = True
     dedup_threshold: float = 0.85
     archive_compression_enabled: bool = True
+    max_memories: int = 10000
+    reactivation_boost: float = 0.2
+    # 情绪强度系数：结果统一 clamp 到 [0,1]，与 memory.json 的 emotion_score 上限一致
+    emotion_intensity_scale: float = 1.0
+    hybrid_search_enabled: bool = True
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "MemoryConfig":
@@ -633,6 +638,10 @@ class MemoryConfig:
             archive_enabled=data.get("archive_enabled", True),
             dedup_threshold=data.get("dedup_threshold", 0.85),
             archive_compression_enabled=data.get("archive_compression_enabled", True),
+            max_memories=data.get("max_memories", 10000),
+            reactivation_boost=data.get("reactivation_boost", 0.2),
+            emotion_intensity_scale=data.get("emotion_intensity_scale", 1.0),
+            hybrid_search_enabled=data.get("hybrid_search_enabled", True),
         )
 
 

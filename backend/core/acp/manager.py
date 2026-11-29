@@ -9,6 +9,7 @@ import aiofiles
 
 from backend.core.exceptions import ACPError
 from backend.core.logging_config import get_contextual_logger
+from backend.core.paths import data_path, resolve_data_path
 
 logger = get_contextual_logger(__name__)
 
@@ -178,13 +179,14 @@ class ACPManager:
         _local_agent_name: 本地Agent名称
     """
 
-    def __init__(self, data_dir: str = "data/acp") -> None:
+    def __init__(self, data_dir: str = data_path("acp")) -> None:
         """初始化ACP管理器
 
         Args:
             data_dir: 数据目录路径
         """
-        self.data_dir = Path(data_dir)
+        # 配置中的 "data/..." 路径跟随数据根（CXHMS_DATA_DIR），避免沙盒写入真实仓库
+        self.data_dir = Path(resolve_data_path(data_dir))
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
         self.agents: Dict[str, ACPAgentInfo] = {}
@@ -290,7 +292,7 @@ class ACPManager:
             )
 
         # 2. 从 data/agents.json 加载用户创建的角色卡 agent
-        agents_file = os.path.join("data", "agents.json")
+        agents_file = data_path("agents.json")
         if not os.path.exists(agents_file):
             return
 

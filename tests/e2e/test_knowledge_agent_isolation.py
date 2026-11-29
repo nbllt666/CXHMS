@@ -8,7 +8,7 @@ import pytest
 
 from backend.api.routers.agents import _cleanup_agent_knowledge
 from backend.core.knowledge.config import resolve_project_path
-from backend.core.knowledge.manager import safe_agent_id
+from backend.core.knowledge.manager import agent_storage_slug
 
 KNOWLEDGE = "/api/knowledge"
 
@@ -74,13 +74,13 @@ def test_cleanup_removes_agent_storage_and_is_idempotent(client):
     _wait_parsed(client, "agent_cleanup", uploaded.json()["document_id"])
 
     registry = client.app.state.services.knowledge_registry
-    safe = safe_agent_id("agent_cleanup")
+    slug = agent_storage_slug("agent_cleanup")
     db_path = os.path.join(
         resolve_project_path(str(registry.config["db_dir"])),
-        f"{registry.config['db_filename_prefix']}_{safe}.db",
+        f"{registry.config['db_filename_prefix']}_{slug}.db",
     )
     files_root = os.path.join(
-        resolve_project_path(str(registry.config["files_dir"])), safe
+        resolve_project_path(str(registry.config["files_dir"])), slug
     )
     assert os.path.exists(db_path)
     assert os.path.isdir(files_root)

@@ -2,6 +2,21 @@
 
 > 遵循 AC 范式 v6 rules-3 §六 契约版本化规则。所有契约变更必须记录版本号、变更内容、变更原因、影响范围。
 
+## [1.3.1] - 2026-11-29
+
+### 变更内容
+- **数据契约修订（PATCH）**：`memory.json` 的 `type` enum 由 3 值扩为 5 值，新增 `diary`、`conversation_summary`；同步更新字段描述说明两者来源
+
+### 变更原因
+- 现网调用方长期写入 `diary`（`backend/core/tools/summary_tools.py:324`）与 `conversation_summary`（`backend/core/memory/secondary_router.py:776`、`backend/api/routers/context.py:281`），与 1.3.0 的 enum 冲突，导致 rules-3「不符合契约的数据禁止入库」无法接线
+- 人类显式授权（V-20261129-01 裁决 A）：修订契约以对齐既有实现语义，而非改动调用方语义
+- 同日 `MemoryManager.write_memory` 接线契约校验（`_validate_memory_payload`），PATCH 后校验方可启用
+
+### 影响范围
+- 仅放宽 `type` 取值域，无字段新增/删除、无类型变更、无必填性反转 → 既有消费方不受影响
+- `POST /api/memories` 等入口此前可写入任意 `type` 字符串，接线后将按 enum 拒绝未知值（400），属预期收紧
+- 版本序列：`1.3.0` → `1.3.1`（PATCH）
+
 ## [1.3.0] - 2026-11-01
 
 ### 变更内容

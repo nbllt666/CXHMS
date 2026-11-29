@@ -29,26 +29,35 @@ class PluginManager:
         self.hooks: Dict[HookType, List[PluginHook]] = {}
         self._context: Optional[PluginContext] = None
         self._plugin_tasks: Dict[str, Set[asyncio.Task]] = {}
+        # 主事件循环引用：启动期由 lifespan 绑定，供插件上下文的广播桥回投协程
+        self._main_loop: Optional[Any] = None
+        self._contexts: List[PluginContext] = []
 
         # 确保插件目录存在
         self.plugins_dir.mkdir(parents=True, exist_ok=True)
 
-    def set_system_apis(
-        self,
-        memory_manager=None,
-        context_manager=None,
-        llm_client=None,
-        tool_registry=None,
-        ws_manager=None,
-    ):
-        """设置系统API，用于创建插件上下文"""
-        self._system_apis = {
-            "memory_manager": memory_manager,
-            "context_manager": context_manager,
-            "llm_client": llm_client,
-            "tool_registry": tool_registry,
-            "ws_manager": ws_manager,
-        }
+    def bind_main_loop(self, loop: Optional[Any] = None) -> Optional[Any]:
+        """记录主事件循环并同步给所有已创建的插件上下文。
+
+        插件回调常运行在工作线程，广播必须回到 WebSocket 连接所属的循环执行；
+        启动期显式绑定后，工作线程首次广播也不会因「尚未惰性绑定」而被丢弃。
+
+        Args:
+            loop: 主事件循环；省略时取当前线程正在运行的循环
+
+        Returns:
+            已绑定的循环；当前无线程运行且未显式传入时返回 None
+        """
+        if loop is None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return self._main_loop
+
+        self._main_loop = loop
+        for context in self._contexts:
+            context.bind_main_loop(loop)
+        return loop
 
     def _create_context(self, plugin: Plugin) -> PluginContext:
         """为插件创建上下文"""
@@ -66,7 +75,29 @@ class PluginManager:
             context._tool_registry = self._system_apis.get("tool_registry")
             context._ws_manager = self._system_apis.get("ws_manager")
 
+        # 继承启动期已绑定的主循环，避免工作线程首次广播被丢弃
+        if self._main_loop is not None:
+            context.bind_main_loop(self._main_loop)
+        self._contexts.append(context)
+
         return context
+
+    def set_system_apis(
+        self,
+        memory_manager=None,
+        context_manager=None,
+        llm_client=None,
+        tool_registry=None,
+        ws_manager=None,
+    ):
+        """设置系统API，用于创建插件上下文"""
+        self._system_apis = {
+            "memory_manager": memory_manager,
+            "context_manager": context_manager,
+            "llm_client": llm_client,
+            "tool_registry": tool_registry,
+            "ws_manager": ws_manager,
+        }
 
     def _track_task(self, plugin_id: str, task: asyncio.Task):
         """追踪插件的异步任务"""

@@ -10,6 +10,8 @@ import uuid
 from datetime import datetime
 from typing import Dict, List, Optional
 
+from backend.core.paths import data_path
+
 from .models import Task
 
 logger = logging.getLogger(__name__)
@@ -18,7 +20,7 @@ logger = logging.getLogger(__name__)
 class TaskManager:
     """任务管理器 - SQLite 持久化"""
 
-    def __init__(self, db_path: str = "data/tasks.db"):
+    def __init__(self, db_path: str = data_path("tasks.db")):
         self.db_path = db_path
         self._ensure_db()
 

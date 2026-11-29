@@ -1,6 +1,6 @@
 # CXHMS 项目报告（索引）
 
-> **文档版本**: v3.1.0 | **最后更新**: 2026-07-17
+> **文档版本**: v3.1.0 | **最后更新**: 2026-11-29
 >
 > 本文件原为 144KB 的完整功能与实现逻辑报告，已按主题拆分为三份独立文档以便维护与查阅。本文件保留为索引入口，下方提供项目概述与拆分文档导航。原始历史报告内容（v1.0.0, 2026-06-19）已分别迁移至下列三份文档，不再保留于本文件中。
 
@@ -25,7 +25,7 @@ CXHMS (晨曦人格化记忆系统, CX-O History & Memory Service) 是一个基�
 | 摘要/记忆副模型 | Ollama `qwen3-vl:8b`（默认禁用，`model_defaults` 回退主模型） |
 | 后端 API | 0.0.0.0:8001（Swagger / ReDoc 同端口） |
 | 前端开发服务器 | 3000 |
-| 控制服务 | 8765 |
+| 控制服务（未实现） | ~~8765~~（`backend/control_service.py` 不存在，无服务监听） |
 | RADIX-Lite 蒸馏服务 | 8011（`public/config_template/radix_config.json`） |
 | 向量后端 | Weaviate @ 8090 (HTTP) / 50061 (gRPC)，`hybrid_search_enabled: false` |
 | ACP 发现 | UDP 9999 / 广播 9998 |
@@ -35,7 +35,7 @@ CXHMS (晨曦人格化记忆系统, CX-O History & Memory Service) 是一个基�
 
 ### 三层契约版本
 
-当前版本：**v1.2.0**（2026-07-16）
+当前版本：**v1.3.1**（2026-11-29）— 17 schema + 14 .pyi + 6 config + 13 pre_generated_mock（含包 `__init__.py`）
 
 | 版本 | 日期 | 变更类型 | 内容摘要 |
 |------|------|---------|---------|
@@ -44,6 +44,8 @@ CXHMS (晨曦人格化记忆系统, CX-O History & Memory Service) 是一个基�
 | v1.0.2 | 2026-07-04 | PATCH | jsonschema 严格化 |
 | v1.1.0 | 2026-07-14 | MINOR | AnythingLLM 兼容层（2 schema + 1 .pyi） |
 | v1.2.0 | 2026-07-16 | MINOR | RADIX-Lite 4 新模块契约（6 schema + 6 .pyi + 1 config + 6 Mock） |
+| v1.3.1 | 2026-11-29 | PATCH | `memory.json` 的 `type` enum 扩为 5 值（新增 `diary` / `conversation_summary`），无新增资产 |
+| v1.3.0 | 2026-11-01 | MINOR | 模块11 独立知识库契约（knowledge.json / knowledge_service.pyi / knowledge_config.json / mock_knowledge_service.py） |
 
 详见 [public/schema/CHANGELOG.md](./public/schema/CHANGELOG.md)。
 
@@ -84,22 +86,24 @@ RADIX-Lite spec `add-management-agent-radix` 已于 2026-07-16 全生命周期�
 | 部署指南 | [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) | 环境要求、安装步骤、配置说明、Docker 部署、生产环境配置、故障排除 |
 | API 文档 | [docs/API.md](./docs/API.md) | RESTful API 端点详细说明（聊天、记忆、上下文、ACP、工具、Agent、RADIX-Lite 等） |
 | 技术文档 | [docs/TECHNICAL.md](./docs/TECHNICAL.md) | 核心模块技术细节（记忆系统、向量搜索、上下文、工具、ACP、图数据库、LLM 客户端、RADIX-Lite 子系统等） |
-| 测试文档 | [TESTING.md](./TESTING.md) | 测试架构、运行方式、统计（1489 passed） |
+| 测试文档 | [TESTING.md](./TESTING.md) | 测试架构、运行方式、统计（2026-07-17 历史 1489 passed；最近一次验证 2026-11-08 为 1093 passed） |
 | 用户入口 | [README.md](./README.md) | 快速上手、启动脚本、服务端口、项目结构 |
 | AI 代理规则 | [AGENTS.md](./AGENTS.md) | AI 协同行为规则、模块边界、操作约束 |
 | 契约变更日志 | [public/schema/CHANGELOG.md](./public/schema/CHANGELOG.md) | 三层契约版本演进历史 |
 
 ## 测试统计
 
+> **口径说明**：下表前 4 行与合计为 2026-07-17 历史统计；最近一次验证（2026-11-08，模块11 交付，见 `AGENTS.md` §2.6 第 10 条）为 `tests/contract + tests/contracts + tests/units` **1093 passed / 0 skipped**、`tests/e2e` **50 passed / 12 skipped**、前端 vitest **325 passed（22 文件）**。
+
 | 套件 | 数量 | 位置 |
 |------|------|------|
-| 后端单元测试 | 753 passed | `tests/units/` + `tests/simulation/` |
-| RADIX-Lite 单元测试 | 262 passed | `tests/contract/` |
-| 接口契约测试 | 437 passed | `tests/contracts/` + `public/test_cases/` |
-| E2E 测试 | 37 passed | `tests/e2e/`（含 `test_radix_task6_integration.py`） |
-| 前端单元测试 | 19 文件 / 299 项 | `frontend/src/` |
+| 后端单元测试 | 753 passed（2026-07-17 历史） | `tests/units/` + `tests/simulation/` |
+| RADIX-Lite 单元测试 | 262 passed（2026-07-17 历史） | `tests/contract/` |
+| 接口契约测试 | 437 passed（2026-07-17 历史） | `tests/contracts/` + `public/test_cases/` |
+| E2E 测试 | 37 passed（2026-07-17 历史） | `tests/e2e/`（含 `test_radix_task6_integration.py`） |
+| 前端单元测试 | 22 文件 / 325 项（2026-11-08 验证） | `frontend/src/` |
 | Playwright E2E | 2 文件 | `frontend/e2e/` |
-| **合计** | **1489 passed** | — |
+| **合计** | **1489 passed（2026-07-17 历史口径）** | — |
 
 详见 [TESTING.md](./TESTING.md)。
 
@@ -113,5 +117,6 @@ RADIX-Lite spec `add-management-agent-radix` 已于 2026-07-16 全生命周期�
 - **拆分原因**: 原报告 144KB 单文件过大，不利于维护与查阅；按主题拆分后单文档均 < 50KB，并消除与 `config/default.yaml` 的配置不一致（端口、模型提供商、向量后端开关等）。
 - **本次重写原因（v3.0.0）**: 反映 RADIX-Lite v1.2.0（2026-07-16 闭合）带来的所有变更，包括 4 个新模块、write_with_decision、契约版本升级、测试统计更新、配置项对齐 default.yaml 实际值。
 - **本次增量更新原因（v3.1.0）**: 反映 Weaviate per-agent collection 改造（2026-07-17 闭合）带来的变更，包括 per-agent collection 隔离、懒创建机制、agent 生命周期集成、向后兼容设计、真实 Weaviate 端到端验证通过。详见 `.trae/documents/20260717_模块0_图数据库agent自建图.md`。
+- **文档事实校正时间**: 2026-11-29 — 按 `.trae/documents/20261128_模块0_全项目大规模审查报告.md` F2（文档失真）条目回填：契约版本 v1.2.0 → v1.3.0（依据 `public/schema/CHANGELOG.md`）、契约数量 13/13/5/12 → 17/14/6/13（依据 `public/` 实际文件计数）、前端测试 19 文件/299 项 → 22 文件/325 项（依据 `AGENTS.md` §2.6 第 10 条 2026-11-08 实跑记录）、控制服务 8765 标注为未实现（依据 `backend/control_service.py` 不存在 + `frontend/src/api/client.ts` 已停用）。
 
 > 如需查阅拆分前的完整历史报告，可参考 git 历史中 2026-07-02 之前的 `PROJECT_REPORT.md` 版本。
