@@ -7,8 +7,11 @@
 模块分工（按执行顺序）：
     ``config`` / ``contracts``  参数注册与跨模块数据结构
     ``plan`` / ``preflight``    干跑计划与离线/联网预检
+    ``state``                   断点（state.json）、控制面（control.json）、追加证据
     ``service`` / ``clock``     沙盒子进程起停与 SQLite 时间回拨
-    ``client`` / ``journeys_real``  真实 HTTP/SSE 调用与人类行为日程
+    ``client`` / ``journeys_real``  真实 HTTP/SSE 调用与人类行为日程（支持每日 N 轮）
+    ``user_agent``              对话发起方（脚本模板 / 真实模型 / 混合）
+    ``dashboard``               只读观测面板 + 暂停/继续/停止（标准库 http.server）
     ``metrics``                 延迟、召回、衰减、上下文与存储指标
     ``persona_consistency`` / ``memory_shaping``  人格一致性与记忆塑造指标
     ``audit``                   365 天周期审计（rubric / 抽样 / 聚合）
@@ -23,6 +26,7 @@ __all__ = [
     "clock",
     "config",
     "contracts",
+    "dashboard",
     "journeys_real",
     "memory_shaping",
     "metrics",
@@ -31,4 +35,6 @@ __all__ = [
     "preflight",
     "report",
     "service",
+    "state",
+    "user_agent",
 ]

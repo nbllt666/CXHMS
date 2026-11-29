@@ -538,8 +538,8 @@ def error_breakdown(records: Sequence[Any]) -> Dict[str, Any]:
 def token_estimate(records: Sequence[Any]) -> Dict[str, Any]:
     """按「字符数 / 4」估算 token。
 
-    只有记录里确实带内容长度字段（``prompt_chars`` / ``completion_chars`` 等）时才
-    能算；否则返回 0 并在 ``basis`` 里注明口径，不做无依据外推。
+    只有记录里确实带**正数**内容长度字段（``prompt_chars`` / ``completion_chars`` 等）
+    时才能算；缺字段或为 0 视为「未采集」，返回 0 并在 ``basis`` 里注明口径，不做无依据外推。
     """
     records = [_record_dict(record) for record in records or []]
     prompt_chars = 0
@@ -549,13 +549,13 @@ def token_estimate(records: Sequence[Any]) -> Dict[str, Any]:
         found = False
         for key in PROMPT_CHAR_KEYS:
             value = record.get(key)
-            if isinstance(value, (int, float)):
+            if isinstance(value, (int, float)) and value > 0:
                 prompt_chars += int(value)
                 found = True
                 break
         for key in COMPLETION_CHAR_KEYS:
             value = record.get(key)
-            if isinstance(value, (int, float)):
+            if isinstance(value, (int, float)) and value > 0:
                 completion_chars += int(value)
                 found = True
                 break

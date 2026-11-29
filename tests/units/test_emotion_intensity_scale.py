@@ -31,7 +31,7 @@ def test_default_scale_is_one():
 
 
 def test_intensity_uses_configured_scale(monkeypatch):
-    """系数 0.5 时强度为默认配置的一半（未触及 clamp 上限）"""
+    """系数 0.5 时强度为默认配置的一半"""
     from config.settings import settings
 
     analyzer = EmotionAnalyzer()

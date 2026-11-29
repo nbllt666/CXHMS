@@ -22,3 +22,15 @@ agents:
   port: 9999
   status: online
   version: 1.0.0
+- capabilities:
+  - chat
+  - memory
+  - tools
+  host: 172.23.64.1
+  id: cxa-agent-001
+  last_seen: '2026-11-29T22:32:23.220334'
+  metadata: {}
+  name: CX-A
+  port: 8600
+  status: online
+  version: 1.0.0

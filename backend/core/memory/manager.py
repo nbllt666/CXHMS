@@ -1232,8 +1232,8 @@ class MemoryManager:
                 "tags": list(tags) if tags is not None else [],
                 "metadata": metadata if metadata is not None else {},
                 "permanent": permanent,
-                # emotion_score 由 emotion.get_intensity_for_decay 产出，已按配置系数
-                # （memory.emotion_intensity_scale）计算并 clamp 到 [0,1]，满足契约上限
+                # emotion_score 由 emotion.get_intensity_for_decay 产出 =
+                # |polarity| × memory.emotion_intensity_scale；契约（1.3.1）只要求 >=0、不设上限
                 "emotion_score": emotion_score,
                 "workspace_id": workspace_id,
                 "agent_id": agent_id,

@@ -57,6 +57,27 @@ def _backoff(retry_index: int) -> float:
     return RETRY_BACKOFF_S[position]
 
 
+def _payload_chars(json_body: Any = None, params: Any = None) -> int:
+    """估算一次请求的字符数（JSON 序列化长度；无请求体时退化为参数长度）。
+
+    token 估算按 chars/4 折算，本函数只负责提供字符数这一原始事实，不做 token 估算。
+
+    Args:
+        json_body: 请求体（可为任意可序列化对象）。
+        params: 查询参数。
+
+    Returns:
+        字符数；无法序列化时退化为 ``str()`` 长度。
+    """
+    source = json_body if json_body is not None else params
+    if source is None:
+        return 0
+    try:
+        return len(json.dumps(source, ensure_ascii=False))
+    except (TypeError, ValueError):
+        return len(str(source))
+
+
 class RealClient:
     """真实后端调用器：一次运行一个实例，线程内串行使用。"""
 
@@ -96,6 +117,8 @@ class RealClient:
         error_kind: str = "",
         detail: str = "",
         ttft_ms: Optional[float] = None,
+        prompt_chars: int = 0,
+        completion_chars: int = 0,
     ) -> None:
         self.records.append(
             CallRecord(
@@ -111,6 +134,8 @@ class RealClient:
                 attempts=attempts,
                 error_kind=error_kind,
                 detail=str(detail)[:DETAIL_LIMIT],
+                prompt_chars=max(0, int(prompt_chars)),
+                completion_chars=max(0, int(completion_chars)),
             )
         )
 
@@ -176,6 +201,7 @@ class RealClient:
         """
         allowed = tuple(ok_codes)
         budget = self.config.max_retries if retries is None else max(0, int(retries))
+        prompt_chars = _payload_chars(json_body, params)
         attempt = 0
         spent_ms = 0.0
         status = -1
@@ -191,7 +217,8 @@ class RealClient:
                 status = resp.status_code
                 if 200 <= status < 300 or status in allowed:
                     self._add_record(
-                        op, method, path, category, day, status, spent_ms, True, attempt
+                        op, method, path, category, day, status, spent_ms, True, attempt,
+                        prompt_chars=prompt_chars,
                     )
                     return resp
                 error_kind = (
@@ -203,7 +230,7 @@ class RealClient:
                     continue
                 self._add_record(
                     op, method, path, category, day, status, spent_ms, False,
-                    attempt, error_kind, detail,
+                    attempt, error_kind, detail, prompt_chars=prompt_chars,
                 )
                 return resp
             except httpx.TimeoutException as exc:
@@ -224,7 +251,7 @@ class RealClient:
                 continue
             self._add_record(
                 op, method, path, category, day, -1, spent_ms, False,
-                attempt, error_kind, detail,
+                attempt, error_kind, detail, prompt_chars=prompt_chars,
             )
             return None
 
@@ -247,7 +274,23 @@ class RealClient:
             return ""
         if not isinstance(payload, dict):
             return ""
-        return str(payload.get("response") or "")
+        text = str(payload.get("response") or "")
+        self._mark_lengths(completion_chars=len(text))
+        return text
+
+    def _mark_lengths(
+        self,
+        prompt_chars: Optional[int] = None,
+        completion_chars: Optional[int] = None,
+    ) -> None:
+        """把内容长度补写到最后一条调用记录（一次调用只占一条记录）。"""
+        if not self.records:
+            return
+        record = self.records[-1]
+        if prompt_chars is not None:
+            record.prompt_chars = max(0, int(prompt_chars))
+        if completion_chars is not None:
+            record.completion_chars = max(0, int(completion_chars))
 
     def _mark_parse_failure(self, detail: str) -> None:
         """把最后一次调用记录改写为解析失败（一次调用只占一条记录）。"""
@@ -329,6 +372,8 @@ class RealClient:
         self._add_record(
             "chat.stream", "POST", path, "chat_stream", day, status, latency_ms, ok,
             1, error_kind, detail or f"events={events}", ttft_ms,
+            prompt_chars=_payload_chars({"message": message, "agent_id": agent_id}),
+            completion_chars=len(content),
         )
         return {
             "events": events,

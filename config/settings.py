@@ -617,7 +617,7 @@ class MemoryConfig:
     archive_compression_enabled: bool = True
     max_memories: int = 10000
     reactivation_boost: float = 0.2
-    # 情绪强度系数：结果统一 clamp 到 [0,1]，与 memory.json 的 emotion_score 上限一致
+    # 情绪强度系数：get_intensity_for_decay = |polarity| × 本系数（契约只要求 >=0，不设上限）
     emotion_intensity_scale: float = 1.0
     hybrid_search_enabled: bool = True
 

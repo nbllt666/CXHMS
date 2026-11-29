@@ -338,3 +338,39 @@ def test_failures_and_empty_summary_are_safe():
     assert summary["overall"]["count"] == 0
     assert summary["overall"]["p50_ms"] == 0.0
     assert summary["by_category"] == {}
+
+
+# --------------------------------------------------------------------------- #
+# 内容长度采集（供 token 估算）
+# --------------------------------------------------------------------------- #
+
+
+def test_request_records_prompt_chars():
+    """每次请求都记录请求体字符数，token 估算不再恒为 0。"""
+    client = make_client(lambda request: httpx.Response(200, json={"ok": True}))
+
+    client.request("memory.write", "POST", "/api/memories", "memory_write", 1,
+                   json_body={"content": "今天写了一条记忆", "importance": 4})
+
+    record = client.records[-1]
+    assert record.prompt_chars == len(
+        json.dumps({"content": "今天写了一条记忆", "importance": 4}, ensure_ascii=False)
+    )
+
+
+def test_chat_and_stream_record_completion_chars():
+    """同步对话与流式对话分别把回复字符数写回调用记录。"""
+    reply = "记得，团子最近很好。"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/stream"):
+            return httpx.Response(200, content=sse({"type": "content", "content": reply}))
+        return httpx.Response(200, json={"response": reply})
+
+    client = make_client(handler)
+    client.chat("你还记得团子吗？", "default", 2)
+    client.stream_chat("你还记得团子吗？", "default", 2)
+
+    assert client.records[0].completion_chars == len(reply)
+    assert client.records[1].completion_chars == len(reply)
+    assert all(record.prompt_chars > 0 for record in client.records)

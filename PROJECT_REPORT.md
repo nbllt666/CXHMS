@@ -44,7 +44,7 @@ CXHMS (晨曦人格化记忆系统, CX-O History & Memory Service) 是一个基�
 | v1.0.2 | 2026-07-04 | PATCH | jsonschema 严格化 |
 | v1.1.0 | 2026-07-14 | MINOR | AnythingLLM 兼容层（2 schema + 1 .pyi） |
 | v1.2.0 | 2026-07-16 | MINOR | RADIX-Lite 4 新模块契约（6 schema + 6 .pyi + 1 config + 6 Mock） |
-| v1.3.1 | 2026-11-29 | PATCH | `memory.json` 的 `type` enum 扩为 5 值（新增 `diary` / `conversation_summary`），无新增资产 |
+| v1.3.1 | 2026-11-29 | PATCH | `memory.json`：`type` enum 扩为 5 值（新增 `diary` / `conversation_summary`）+ 取消 `emotion_score` 上限；无新增资产 |
 | v1.3.0 | 2026-11-01 | MINOR | 模块11 独立知识库契约（knowledge.json / knowledge_service.pyi / knowledge_config.json / mock_knowledge_service.py） |
 
 详见 [public/schema/CHANGELOG.md](./public/schema/CHANGELOG.md)。

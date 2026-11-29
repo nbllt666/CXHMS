@@ -45,6 +45,18 @@ class RealSimConfig:
     workers: int = 1
     burst: int = 0
 
+    # 强度与对话发起方（真实场景可达 300 轮/日）
+    turns_per_day: int = 3
+    user_agent: str = "scripted"  # scripted / llm / hybrid
+    hybrid_every: int = 10
+    probe_every: int = 1  # 每多少轮做一次召回探针（1 = 每轮）
+
+    # 控制面与观测
+    state_dir: str = ""  # 留空 = <data_root>/run
+    dashboard_port: int = 0  # 0 = 不启动面板
+    resume: bool = False  # 从既有 state.json 的 iteration 继续
+    pause_poll_s: float = 1.0  # 暂停时的控制面轮询间隔
+
     # 预算/闸门
     budget_hours: float = 0.0
     max_llm_calls: int = 0
@@ -78,6 +90,8 @@ class ExecutionPlan:
     estimated_duration_hint: str
     estimated_disk_mb: float
     warnings: List[str] = field(default_factory=list)
+    turns_per_day: int = 0
+    probe_every: int = 1
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -91,6 +105,8 @@ class ExecutionPlan:
             "estimated_duration_hint": self.estimated_duration_hint,
             "estimated_disk_mb": self.estimated_disk_mb,
             "warnings": self.warnings,
+            "turns_per_day": self.turns_per_day,
+            "probe_every": self.probe_every,
         }
 
 
@@ -134,6 +150,9 @@ class CallRecord:
     attempts: int = 1
     error_kind: str = ""  # connection / timeout / http_4xx / http_5xx / parse
     detail: str = ""
+    # 内容长度（字符数）：用于按 chars/4 估算 token；0 表示未采集
+    prompt_chars: int = 0
+    completion_chars: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -149,6 +168,8 @@ class CallRecord:
             "attempts": self.attempts,
             "error_kind": self.error_kind,
             "detail": self.detail,
+            "prompt_chars": self.prompt_chars,
+            "completion_chars": self.completion_chars,
         }
 
 

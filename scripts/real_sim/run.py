@@ -43,6 +43,9 @@ _REPO_ROOT = os.path.dirname(
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+from scripts.real_sim import state as state_module  # noqa: E402（需先补 sys.path）
+from scripts.real_sim import user_agent as user_agent_module  # noqa: E402
+
 EXIT_OK = 0
 EXIT_INVALID_ARGS = 2
 # 真实长跑未确认：沿用既有「未执行」退出码 2
@@ -60,6 +63,9 @@ FIXTURE_SCORES = os.path.join(
 
 # 计入 LLM 调用预算的调用类别（与 client.py 的 category 口径一致）
 LLM_CATEGORIES = ("chat", "chat_stream")
+
+# 面板指标快照只统计最近窗口的调用，避免上百万次调用时每轮全量排序
+METRICS_WINDOW = 2000
 
 
 # --------------------------------------------------------------------------- #
@@ -203,6 +209,50 @@ def _meta_of(config: Any) -> Dict[str, Any]:
     meta = dataclasses.asdict(config)
     meta["started_at"] = datetime.now().isoformat(timespec="seconds")
     return meta
+
+
+def _apply_resume(config: Any) -> Optional[str]:
+    """把 ``--resume`` 的断点参数并入配置（天数 / 步长 / 续跑起点）。
+
+    断点文件由 :class:`scripts.real_sim.state.StateStore` 维护，位置取
+    ``--state-dir`` 或 ``<data_root>/run``；因此续跑必须让 ``--data-root``
+    指向上次运行的沙盒（或显式给 ``--state-dir``）。
+
+    Args:
+        config: 已校验配置（就地修改 ``days`` / ``stride`` / ``resume_iteration``）。
+
+    Returns:
+        中文错误描述；成功返回 ``None``。
+    """
+    if not bool(getattr(config, "resume", False)):
+        return None
+    state_dir = _state_dir_of(config)
+    state = state_module.StateStore(state_dir).load_state() if state_dir else None
+    if state is None:
+        return (
+            "断点续跑失败：未找到 state.json。请用 --data-root 指向上次运行的沙盒目录"
+            "（或 --state-dir 指向其 run/ 目录）"
+        )
+    if state.target_days:
+        config.days = int(state.target_days)
+    if state.stride:
+        config.stride = int(state.stride)
+    config.resume_iteration = int(state.iteration)
+    recorded = state.params or {}
+    mismatches = [
+        f"{key}: 断点 {recorded.get(key)} → 本次 {getattr(config, key, None)}"
+        for key in ("turns_per_day", "probe_every", "user_agent", "hybrid_every")
+        if recorded.get(key) is not None
+        and str(recorded.get(key)) != str(getattr(config, key, None))
+    ]
+    if mismatches:
+        _log("WARN", "续跑参数与断点不一致（按本次 CLI 生效）：" + "；".join(mismatches))
+    _log(
+        "INFO",
+        f"断点续跑：第 {state.iteration} 轮 / 第 {state.day} 天（状态 {state.status}），"
+        f"状态目录 {state_dir}",
+    )
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -596,7 +646,7 @@ def _probe_recall(
     return recalled
 
 
-def _instrument_replies(client: Any) -> List[Dict[str, Any]]:
+def _instrument_replies(client: Any, probe_every: int = 1) -> List[Dict[str, Any]]:
     """包装 ``chat`` / ``stream_chat`` 收集回复文本与对应的 top-k 召回。
 
     旅程只回传统计而不回传文本，这里在编排层做只读采集，不改动 client / journeys 实现；
@@ -604,17 +654,26 @@ def _instrument_replies(client: Any) -> List[Dict[str, Any]]:
 
     Args:
         client: ``RealClient`` 或等价替身。
+        probe_every: 每多少轮对话做一次召回探针（默认 1；高强度档可调大，
+            避免 300 轮/日时探针调用量与原对话量等量）。
 
     Returns:
         回复记录列表 ``[{"text", "day", "source", "recalled"}]``（持续追加）。
     """
     replies: List[Dict[str, Any]] = []
+    every = max(1, int(probe_every or 1))
+    counter = {"replies": 0}
 
     def wrap_sync(original: Any) -> Any:
         def wrapper(message: str, agent_id: str = "default", day: int = 0) -> str:
             # 先取召回再对话：避免本轮对话把用户原话写入记忆后「自证式」命中
-            recalled = _probe_recall(client, message, agent_id, day)
+            recalled = (
+                _probe_recall(client, message, agent_id, day)
+                if counter["replies"] % every == 0
+                else None
+            )
             text = original(message, agent_id, day)
+            counter["replies"] += 1
             if text:
                 replies.append(
                     {
@@ -630,8 +689,13 @@ def _instrument_replies(client: Any) -> List[Dict[str, Any]]:
 
     def wrap_stream(original: Any) -> Any:
         def wrapper(message: str, agent_id: str = "default", day: int = 0) -> Dict[str, Any]:
-            recalled = _probe_recall(client, message, agent_id, day)
+            recalled = (
+                _probe_recall(client, message, agent_id, day)
+                if (counter["replies"]) % every == 0
+                else None
+            )
             result = original(message, agent_id, day)
+            counter["replies"] += 1
             if isinstance(result, dict) and result.get("content"):
                 replies.append(
                     {
@@ -667,7 +731,13 @@ def _llm_calls_used(client: Any) -> int:
     return total
 
 
-def _abort_reason(config: Any, client: Any, consecutive_failures: int, started: float) -> str:
+def _abort_reason(
+    config: Any,
+    client: Any,
+    consecutive_failures: int,
+    started: float,
+    extra_llm_calls: int = 0,
+) -> str:
     """判定是否触发预算/熔断闸门。
 
     Args:
@@ -676,6 +746,8 @@ def _abort_reason(config: Any, client: Any, consecutive_failures: int, started: 
         client: 当前客户端（统计 LLM 调用次数）。
         consecutive_failures: 当前连续失败轮数。
         started: 运行起始的 ``time.perf_counter()`` 值。
+        extra_llm_calls: 被测服务之外的 LLM 调用（用户侧 agent 自身消耗），
+            一并计入 ``max_llm_calls`` 闸门，避免「越像真人越容易打爆预算」被漏算。
 
     Returns:
         中文熔断原因；未触发时返回空串。
@@ -688,9 +760,9 @@ def _abort_reason(config: Any, client: Any, consecutive_failures: int, started: 
 
     max_calls = int(getattr(config, "max_llm_calls", 0) or 0)
     if max_calls > 0:
-        used = _llm_calls_used(client)
+        used = _llm_calls_used(client) + max(0, int(extra_llm_calls or 0))
         if used > max_calls:
-            return f"LLM 调用 {used} 次超过上限 {max_calls} 次"
+            return f"LLM 调用 {used} 次（含用户 agent）超过上限 {max_calls} 次"
 
     limit = int(getattr(config, "max_consecutive_failures", 0) or 0)
     if limit > 0 and consecutive_failures >= limit:
@@ -705,12 +777,20 @@ def _collect_checkpoint(
     day: int,
     truth: List[Dict[str, Any]],
     run_errors: List[str],
+    target_day: Optional[int] = None,
 ) -> Dict[str, Any]:
     """采集一个检查点：衰减一致性 / 召回质量 / 上下文摘要 / 库体积。
 
     单项失败只登记 ``run_errors`` 并把该键置 ``None``，不中断长跑。
+
+    ``target_day`` 是计划检查点日，``day`` 是实际采集日（``stride>1`` 时多个计划点会
+    落到同一次推进上）；两者都记录，避免报告里出现多个同名检查点。
     """
-    checkpoint: Dict[str, Any] = {"day": int(day)}
+    checkpoint: Dict[str, Any] = {
+        "day": int(day),
+        "collected_day": int(day),
+        "target_day": int(day if target_day is None else target_day),
+    }
     collectors = (
         ("decay", lambda: runtime.metrics.decay_conformance(client, day, truth)),
         ("recall", lambda: runtime.metrics.recall_report(client, day, truth)),
@@ -766,6 +846,204 @@ def _run_cycle_audit(
     )
 
 
+def _state_dir_of(config: Any) -> str:
+    """状态目录：优先 ``--state-dir``，否则 ``<data_root>/run``（只算路径）。"""
+    explicit = str(getattr(config, "state_dir", "") or "").strip()
+    if explicit:
+        return os.path.abspath(explicit)
+    return state_module.default_state_dir(str(getattr(config, "data_root", "") or ""))
+
+
+def _build_run_state(config: Any, state_dir: str) -> state_module.RunState:
+    """构造初始断点；生效参数放进 ``params``，续跑与面板都以此为准。"""
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return state_module.RunState(
+        run_id=f"rs-{stamp}",
+        status=state_module.STATUS_RUNNING,
+        started_at=datetime.now().isoformat(timespec="seconds"),
+        target_days=int(getattr(config, "days", 0) or 0),
+        stride=int(getattr(config, "stride", 1) or 1),
+        turns_per_day=int(getattr(config, "turns_per_day", 0) or 0),
+        params={
+            "data_root": str(getattr(config, "data_root", "") or ""),
+            "state_dir": state_dir,
+            "days": int(getattr(config, "days", 0) or 0),
+            "stride": int(getattr(config, "stride", 1) or 1),
+            "audit_every": int(getattr(config, "audit_every", 0) or 0),
+            "turns_per_day": int(getattr(config, "turns_per_day", 0) or 0),
+            "user_agent": str(getattr(config, "user_agent", "") or ""),
+            "hybrid_every": int(getattr(config, "hybrid_every", 0) or 0),
+            "probe_every": int(getattr(config, "probe_every", 1) or 1),
+            "max_llm_calls": int(getattr(config, "max_llm_calls", 0) or 0),
+            "budget_hours": float(getattr(config, "budget_hours", 0.0) or 0.0),
+            "seed": int(getattr(config, "seed", 0) or 0),
+        },
+    )
+
+
+def _metrics_snapshot(
+    runtime: SimpleNamespace,
+    records: List[Any],
+    results: Dict[str, Any],
+    state: state_module.RunState,
+) -> Dict[str, Any]:
+    """面板指标快照：总量取断点计数，延迟/错误只用最近窗口（避免全量排序）。"""
+    window = records[-METRICS_WINDOW:]
+    snapshot: Dict[str, Any] = {
+        "status": state.status,
+        "iteration": state.iteration,
+        "day": state.day,
+        "calls": state.calls,
+        "turns": state.turns,
+        "llm_calls": state.llm_calls,
+        "failures": state.fail,
+        "updated_at": state.updated_at,
+        "window": len(window),
+    }
+    try:
+        latency = runtime.metrics.latency_summary(window)
+        snapshot["overall"] = latency.get("overall") or {}
+        snapshot["by_category"] = latency.get("by_category") or {}
+    except Exception:
+        snapshot["overall"] = {}
+        snapshot["by_category"] = {}
+    try:
+        errors = runtime.metrics.error_breakdown(window)
+        snapshot["errors"] = errors.get("by_error_kind") or {}
+    except Exception:
+        snapshot["errors"] = {}
+    cycles = (results.get("audit") or {}).get("cycles") or []
+    snapshot["audit"] = {
+        "cycles": len(cycles),
+        "last_verdict": str((cycles[-1] or {}).get("verdict") or "") if cycles else "",
+        "degraded": len(results.get("audit_degraded") or []),
+    }
+    return snapshot
+
+
+class _RunControl:
+    """编排侧控制面：轮询暂停/停止、按轮落盘断点与证据、优雅收尾。
+
+    ``poll()`` 在收到 ``pause`` 时**阻塞**等待 ``resume`` / ``stop``，因此既能在
+    轮次边界调用，也能作为旅程的 ``on_turn`` 回调在对话轮内调用。
+    """
+
+    def __init__(
+        self,
+        store: state_module.StateStore,
+        watcher: state_module.ControlWatcher,
+        state: state_module.RunState,
+        agent: Any = None,
+        pause_poll_s: float = 1.0,
+    ) -> None:
+        self.store = store
+        self.watcher = watcher
+        self.state = state
+        self.agent = agent
+        self.pause_poll_s = max(0.05, float(pause_poll_s or 1.0))
+        self.record_cursor = 0
+        self.truth_cursor = 0
+        self.pauses = 0
+        self.stop_requested = False
+        # 续跑基线：本次进程只累加新增量，面板/报告仍显示跨进程的真实累计值
+        self.base_calls = int(state.calls)
+        self.base_ok = int(state.ok)
+        self.base_fail = int(state.fail)
+        self.base_llm = int(state.llm_calls)
+        self.base_agent_llm = int(state.agent_llm_calls)
+        self.base_agent_failures = int(state.agent_failures)
+
+    def poll(self) -> str:
+        """处理一条控制指令；返回 ``stop`` 或空串（``pause`` 在内部阻塞处理）。"""
+        command = self.watcher.poll()
+        if command == state_module.COMMAND_PAUSE:
+            return self._pause()
+        if command == state_module.COMMAND_STOP:
+            self.stop_requested = True
+            return "stop"
+        return ""
+
+    def _pause(self) -> str:
+        """挂起主流程，直到收到 ``resume``（返回空串）或 ``stop``（返回 ``stop``）。"""
+        self.pauses += 1
+        self.state.status = state_module.STATUS_PAUSED
+        self.store.save_state(self.state)
+        _log("INFO", "控制面：已暂停（仪表盘点「继续」或「停止」后可恢复）")
+        while True:
+            command = self.watcher.poll()
+            if command == state_module.COMMAND_RESUME:
+                self.state.status = state_module.STATUS_RUNNING
+                self.store.save_state(self.state)
+                _log("INFO", "控制面：已继续")
+                return ""
+            if command == state_module.COMMAND_STOP:
+                self.stop_requested = True
+                return "stop"
+            time.sleep(self.pause_poll_s)
+
+    def sync(
+        self,
+        *,
+        iteration: int,
+        day: int,
+        turns: int,
+        client: Any,
+        truth: List[Dict[str, Any]],
+        runtime: SimpleNamespace,
+        results: Dict[str, Any],
+        checkpoint_index: Optional[int] = None,
+        audit_cycle: Optional[int] = None,
+    ) -> None:
+        """更新断点计数、追加新增调用/真值、写面板指标快照。
+
+        计数以**本次进程的 records** 为增量、以构造时的断点为基线累加，
+        所以续跑后面板与报告仍显示跨进程的真实总量。
+        """
+        records = list(getattr(client, "records", None) or [])
+        ok_now = sum(1 for record in records if getattr(record, "ok", False))
+        self.state.iteration = int(iteration)
+        self.state.day = int(day)
+        self.state.turns = int(turns)
+        self.state.calls = self.base_calls + len(records)
+        self.state.ok = self.base_ok + ok_now
+        self.state.fail = self.base_fail + (len(records) - ok_now)
+        self.state.llm_calls = self.base_llm + _llm_calls_used(client)
+        self.state.agent_llm_calls = self.base_agent_llm + int(
+            getattr(self.agent, "llm_calls", 0) or 0
+        )
+        self.state.agent_failures = self.base_agent_failures + int(
+            getattr(self.agent, "failures", 0) or 0
+        )
+        if checkpoint_index is not None:
+            self.state.checkpoint_index = int(checkpoint_index)
+        if audit_cycle is not None:
+            self.state.audit_cycle = int(audit_cycle)
+        new_records = [
+            record.to_dict()
+            for record in records[self.record_cursor:]
+            if hasattr(record, "to_dict")
+        ]
+        self.store.append_calls(new_records)
+        self.record_cursor = len(records)
+        self.store.append_truth(truth[self.truth_cursor:])
+        self.truth_cursor = len(truth)
+        self.store.save_state(self.state)
+        self.store.write_metrics(_metrics_snapshot(runtime, records, results, self.state))
+
+    def finish(self, status: str, reason: str = "") -> None:
+        """落盘终态（完成 / 停止 / 熔断 / 异常），供续跑与面板判定。"""
+        self.state.status = status or state_module.STATUS_STOPPED
+        if reason:
+            self.state.abort_reason = reason
+        self.store.save_state(self.state)
+        # 面板指标快照是上一轮写的，这里同步终态，避免面板停留在 running
+        metrics = self.store.read_metrics()
+        if metrics:
+            metrics["status"] = self.state.status
+            metrics["updated_at"] = self.state.updated_at
+            self.store.write_metrics(metrics)
+
+
 def _drive(
     runtime: SimpleNamespace,
     config: Any,
@@ -776,12 +1054,19 @@ def _drive(
     sandbox_root: str,
     results: Dict[str, Any],
     started: float,
+    control: Optional[_RunControl] = None,
+    user_agent: Any = None,
 ) -> List[Dict[str, Any]]:
-    """主循环：按 ``--stride`` 推进模拟日，采集检查点、周期审计并执行熔断判定。
+    """主循环：按 ``--stride`` 推进模拟日，采集检查点、周期审计并执行熔断/控制面判定。
+
+    与控制面的关系：
+        - 每轮开始与每个对话轮开始都会 ``control.poll()``（暂停阻塞、停止返回 ``stop``）；
+        - 停止通过 ``RunStopped`` 从旅程内部冒泡到本函数，以 ``stopped`` 状态优雅收尾，
+          不推进时钟，因此续跑会重做当天（调用可重复，记忆真值由去重与真值文件保持一致）。
 
     Args:
         runtime: 运行期模块命名空间。
-        config: 真实长跑配置。
+        config: 真实长跑配置（``resume_iteration`` 为断点续跑起点）。
         plan: ``plan.build_plan`` 的执行计划（提供轮次与检查点集合）。
         client: 调用器（真实或替身）。
         persona: 人格实例（``Persona``）。
@@ -789,6 +1074,8 @@ def _drive(
         sandbox_root: 沙盒根目录。
         results: 结果字典（就地填充）。
         started: 运行起始 ``time.perf_counter()``。
+        control: 控制面（``None`` 表示不落盘、不可暂停，用于纯干跑单测）。
+        user_agent: 对话发起方（``scripted`` / ``llm`` / ``hybrid``）。
 
     Returns:
         记忆真值列表 ``truth``（供衰减/召回口径比对）。
@@ -797,27 +1084,94 @@ def _drive(
     stride = int(config.stride)
     audit_every = int(config.audit_every)
     run_errors: List[str] = results["run_errors"]
-    truth: List[Dict[str, Any]] = []
     bodies = ("morning", "noon", "evening")
     targets = list(plan.checkpoints)
 
     clock = runtime.clock.ExternalClock(handle.data_root)
-    target_index = 0
-    next_audit = audit_every
-    cycle = 0
-    consecutive_failures = 0
+    start_iteration = max(0, int(getattr(config, "resume_iteration", 0) or 0))
+    if start_iteration > 0:
+        clock.elapsed_days = min(start_iteration * stride, days)
+        _log("INFO", f"断点续跑：从第 {start_iteration} 轮（约第 {clock.elapsed_days} 天）继续")
+        recorded_day = int(getattr(control.state, "day", 0) or 0) if control else 0
+        # 末段 stride 被 days 裁剪时 iteration×stride 会大于 days，已完成时不提示
+        if (
+            recorded_day
+            and recorded_day != clock.elapsed_days
+            and start_iteration < int(plan.iterations)
+        ):
+            _log(
+                "WARN",
+                f"断点天数与推算不一致（state.day={recorded_day}，"
+                f"iteration×stride={clock.elapsed_days}），以推算值为准",
+            )
 
-    for index in range(int(plan.iterations)):
+    truth: List[Dict[str, Any]] = (
+        control.store.load_truth() if (control is not None and start_iteration) else []
+    )
+    if control is not None:
+        control.truth_cursor = len(truth)
+    total_turns = int(control.state.turns) if control is not None else 0
+
+    # 续跑水位：已完成检查点与审计周期不重采、不重跑（避免覆盖既有周期快照）
+    target_index = int(getattr(control.state, "checkpoint_index", 0) or 0) if control else 0
+    cycle = int(getattr(control.state, "audit_cycle", 0) or 0) if control else 0
+    next_audit = (cycle + 1) * audit_every if audit_every > 0 else 0
+    consecutive_failures = 0
+    on_turn = control.poll if control is not None else None
+
+    for index in range(start_iteration, int(plan.iterations)):
         day = index * stride
+        if control is not None and control.poll() == "stop":
+            return _stop_drive(
+                control,
+                results,
+                index,
+                int(clock.elapsed_days),
+                total_turns,
+                truth,
+                client,
+                runtime,
+            )
+
+        history: List[Dict[str, str]] = []
+        day_turns = 0
         failed = 0
+        stopped = False
         for name in bodies:
             try:
-                getattr(runtime.journeys, name)(client, persona, config, day, truth)
+                stats = getattr(runtime.journeys, name)(
+                    client,
+                    persona,
+                    config,
+                    day,
+                    truth,
+                    user_agent=user_agent,
+                    history=history,
+                    on_turn=on_turn,
+                )
+                if isinstance(stats, dict):
+                    day_turns += int(stats.get("chat_turns") or 0)
+            except state_module.RunStopped:
+                stopped = True
+                break
             except Exception as exc:
                 failed += 1
                 run_errors.append(
                     f"day={day} 段={name} 异常: {type(exc).__name__}: {exc}"
                 )
+        total_turns += day_turns
+        if stopped:
+            return _stop_drive(
+                control,
+                results,
+                index,
+                int(clock.elapsed_days),
+                total_turns,
+                truth,
+                client,
+                runtime,
+            )
+
         if (index + 1) % 7 == 0:
             try:
                 runtime.journeys.weekly_maintenance(client, config, day, truth)
@@ -830,11 +1184,29 @@ def _drive(
         results["rounds"] = int(results.get("rounds") or 0) + 1
         consecutive_failures = consecutive_failures + 1 if failed else 0
 
-        reason = _abort_reason(config, client, consecutive_failures, started)
+        reason = _abort_reason(
+            config,
+            client,
+            consecutive_failures,
+            started,
+            extra_llm_calls=int(getattr(user_agent, "llm_calls", 0) or 0),
+        )
         if reason:
             results["status"] = "aborted_by_budget"
             results["abort_reason"] = reason
             _log("WARN", f"预算/熔断触发，提前结束：{reason}")
+            if control is not None:
+                control.sync(
+                    iteration=index + 1,
+                    day=int(clock.elapsed_days),
+                    turns=total_turns,
+                    client=client,
+                    truth=truth,
+                    runtime=runtime,
+                    results=results,
+                    checkpoint_index=target_index,
+                    audit_cycle=cycle,
+                )
             return truth
 
         step = min(stride, days - int(getattr(clock, "elapsed_days", 0)))
@@ -855,7 +1227,15 @@ def _drive(
 
         while target_index < len(targets) and elapsed >= targets[target_index]:
             results["checkpoints"].append(
-                _collect_checkpoint(runtime, client, handle, elapsed, truth, run_errors)
+                _collect_checkpoint(
+                    runtime,
+                    client,
+                    handle,
+                    elapsed,
+                    truth,
+                    run_errors,
+                    targets[target_index],
+                )
             )
             target_index += 1
 
@@ -872,6 +1252,56 @@ def _drive(
             )
             next_audit += audit_every
 
+        if control is not None:
+            control.sync(
+                iteration=index + 1,
+                day=elapsed,
+                turns=total_turns,
+                client=client,
+                truth=truth,
+                runtime=runtime,
+                results=results,
+                checkpoint_index=target_index,
+                audit_cycle=cycle,
+            )
+
+    return truth
+
+
+def _stop_drive(
+    control: Optional[_RunControl],
+    results: Dict[str, Any],
+    iteration: int,
+    day: int,
+    turns: int,
+    truth: List[Dict[str, Any]],
+    client: Any = None,
+    runtime: Optional[SimpleNamespace] = None,
+) -> List[Dict[str, Any]]:
+    """控制面要求停止时的统一收尾：先补落证据与断点，再标记 ``stopped`` 并返回真值。"""
+    results["status"] = "stopped"
+    results["abort_reason"] = "控制面要求停止"
+    _log("WARN", f"控制面：已在第 {day} 天（已完成 {iteration} 轮）停止，可用 --resume 续跑")
+    if control is not None:
+        control.state.iteration = int(iteration)
+        control.state.day = int(day)
+        control.state.turns = int(turns)
+        if client is not None and runtime is not None:
+            try:
+                control.sync(
+                    iteration=iteration,
+                    day=day,
+                    turns=turns,
+                    client=client,
+                    truth=truth,
+                    runtime=runtime,
+                    results=results,
+                )
+            except Exception as exc:
+                results["run_errors"].append(
+                    f"停止时落盘失败: {type(exc).__name__}: {exc}"
+                )
+        control.store.save_state(control.state)
     return truth
 
 
@@ -971,23 +1401,32 @@ def _write_report(
     results: Dict[str, Any],
     sandbox_root: str,
     keep_sandbox: bool,
+    resume: bool = False,
 ) -> Dict[str, str]:
     """写 ``report.md`` / ``metrics.json``（在清理之后调用，报告内可包含清理结果）。
 
-    沙盒保留时写入 ``<sandbox>/report/``；沙盒会被删除时改写到仓库临时目录
-    ``.trae/tmp/real_sim_reports/<时间戳>/``，避免交付物随沙盒一起消失。
+    沙盒保留时写入 ``<sandbox>/report/``；续跑时改写到
+    ``<sandbox>/report_resume_<时间戳>/``，避免覆盖上一次运行的报告。
+    沙盒会被删除时改写到仓库临时目录 ``.trae/tmp/real_sim_reports/<时间戳>/``，
+    避免交付物随沙盒一起消失。
 
     Args:
         runtime: 运行期模块命名空间。
         results: 结果字典。
         sandbox_root: 沙盒根目录。
         keep_sandbox: 沙盒是否保留。
+        resume: 是否为断点续跑（是则报告单独成目录）。
 
     Returns:
         ``report.write_report`` 的返回值；失败时返回空字典。
     """
     if keep_sandbox:
-        target = os.path.join(sandbox_root, "report")
+        if resume:
+            target = os.path.join(
+                sandbox_root, "report_resume_" + datetime.now().strftime("%Y%m%d_%H%M%S")
+            )
+        else:
+            target = os.path.join(sandbox_root, "report")
     else:
         target = os.path.join(
             _REPO_ROOT,
@@ -1001,6 +1440,24 @@ def _write_report(
     except Exception as exc:
         results["run_errors"].append(f"报告写入失败: {type(exc).__name__}: {exc}")
         return {}
+
+
+def _should_keep_sandbox(keep_sandbox: bool, status: str) -> bool:
+    """沙盒保留判定：显式保留，或状态非正常完成。
+
+    断点默认在 ``<data_root>/run/``，删掉沙盒就无法 ``--resume``；因此
+    ``stopped`` / ``aborted_by_budget`` / ``error`` 一律保留（``completed`` 仍尊重显式开关）。
+
+    Args:
+        keep_sandbox: 用户是否显式要求保留（``--keep-sandbox`` 或干跑）。
+        status: 本次运行终态。
+
+    Returns:
+        是否保留沙盒。
+    """
+    if keep_sandbox:
+        return True
+    return str(status) in ("stopped", "aborted_by_budget", "error")
 
 
 def _execute(config: Any, runtime: SimpleNamespace, dry: bool) -> Dict[str, Any]:
@@ -1060,10 +1517,33 @@ def _execute(config: Any, runtime: SimpleNamespace, dry: bool) -> Dict[str, Any]
     handle: Any = None
     client: Any = None
     replies: List[Dict[str, Any]] = []
+    dashboard: Any = None
+    control: Optional[_RunControl] = None
 
     try:
         sandbox_root = runtime.service.prepare_sandbox(config, repo_root=_REPO_ROOT)
         results["meta"]["sandbox_root"] = sandbox_root
+
+        # 断点/控制面/面板：状态目录与沙盒同源，续跑时沿用同一份 state.json
+        state_dir = _state_dir_of(config)
+        store = state_module.StateStore(state_dir)
+        store.ensure()
+        resumed = store.load_state() if bool(getattr(config, "resume", False)) else None
+        state = resumed if resumed is not None else _build_run_state(config, state_dir)
+        state.status = state_module.STATUS_RUNNING
+        store.write_info({"run_id": state.run_id, **state.params})
+        results["meta"]["state_dir"] = state_dir
+        _log("INFO", f"状态目录：{state_dir}（断点 {state.iteration} 轮）")
+        port = int(getattr(config, "dashboard_port", 0) or 0)
+        if port > 0:
+            from scripts.real_sim.dashboard import start_dashboard
+
+            dashboard = start_dashboard(state_dir, port=port)
+            if dashboard is None:
+                _log("WARN", f"仪表盘端口 {port} 启动失败，长跑继续（无面板）")
+            else:
+                results["dashboard"] = dashboard.url
+                _log("INFO", f"仪表盘：{dashboard.url}（只读状态，可暂停 / 继续 / 停止）")
         backend = str(getattr(config, "sandbox_vector_backend", "") or "milvus_lite")
         shared = bool(getattr(config, "allow_shared_vector_store", False)) and backend in (
             "weaviate",
@@ -1084,11 +1564,42 @@ def _execute(config: Any, runtime: SimpleNamespace, dry: bool) -> Dict[str, Any]
         )
         client = runtime.client.RealClient(config)
         persona = runtime.Persona(seed=int(config.seed))
-        replies = _instrument_replies(client)
+        if dry:
+            # 干跑必须零网络：把用户侧 agent 强制收敛为脚本实现
+            user_agent = user_agent_module.ScriptedUserAgent(seed=int(config.seed))
+            if str(getattr(config, "user_agent", "scripted")) != "scripted":
+                _log("INFO", "干跑模式：用户侧 agent 强制为 scripted（保持零网络）")
+        else:
+            user_agent = user_agent_module.build_user_agent(config)
+        watcher = state_module.ControlWatcher(store)
+        control = _RunControl(
+            store,
+            watcher,
+            state,
+            user_agent,
+            pause_poll_s=float(getattr(config, "pause_poll_s", 1.0) or 1.0),
+        )
+        store.save_state(state)
+        agent_kind = str(getattr(user_agent, "name", "unknown"))
+        if agent_kind != user_agent_module.USER_AGENT_SCRIPTED:
+            _log("INFO", f"用户侧 agent：{agent_kind}（会额外产生模型调用，计入 agent_llm_calls）")
+        replies = _instrument_replies(
+            client, probe_every=int(getattr(config, "probe_every", 1) or 1)
+        )
 
         try:
             truth = _drive(
-                runtime, config, plan, client, persona, handle, sandbox_root, results, started
+                runtime,
+                config,
+                plan,
+                client,
+                persona,
+                handle,
+                sandbox_root,
+                results,
+                started,
+                control=control,
+                user_agent=user_agent,
             )
             results["truth"] = {"memories": len(truth)}
         finally:
@@ -1097,11 +1608,32 @@ def _execute(config: Any, runtime: SimpleNamespace, dry: bool) -> Dict[str, Any]
         results["resources"] = dict(runtime.service.sample_resources(handle) or {})
         if results["status"] == "running":
             results["status"] = "completed"
+    except KeyboardInterrupt:  # Ctrl+C：保留断点，允许 --resume 续跑
+        results["status"] = "stopped"
+        results["abort_reason"] = "用户中断（Ctrl+C），可用 --resume 续跑"
+        _log("WARN", "收到 Ctrl+C：保留断点与沙盒，可用 --resume 续跑")
     except Exception as exc:  # 起服务/主流程异常：记录并进入清理
         results["status"] = "error"
         results["run_errors"].append(f"编排异常: {type(exc).__name__}: {exc}")
         _log("ERROR", f"编排异常：{type(exc).__name__}: {exc}")
     finally:
+        if control is not None:
+            try:
+                control.finish(
+                    str(results.get("status") or state_module.STATUS_STOPPED),
+                    str(results.get("abort_reason") or ""),
+                )
+            except Exception as exc:
+                results["run_errors"].append(
+                    f"断点落盘失败: {type(exc).__name__}: {exc}"
+                )
+        if dashboard is not None:
+            try:
+                from scripts.real_sim.dashboard import stop_dashboard
+
+                stop_dashboard(dashboard)
+            except Exception:
+                dashboard = None
         if client is not None:
             try:
                 client.close()
@@ -1118,10 +1650,21 @@ def _execute(config: Any, runtime: SimpleNamespace, dry: bool) -> Dict[str, Any]
         resources["elapsed_s"] = round(time.perf_counter() - started, 2)
         results["resources"] = resources
         if sandbox_root:
+            status = str(results.get("status") or "")
+            effective_keep = _should_keep_sandbox(keep_sandbox, status)
+            if effective_keep and not keep_sandbox:
+                _log("WARN", "沙盒与断点已保留（状态非正常完成，便于 --resume 续跑）")
+                results["sandbox_retained"] = True
             results["cleanup"] = runtime.service.cleanup_sandbox(
-                sandbox_root, keep=keep_sandbox
+                sandbox_root, keep=effective_keep
             )
-            results["report"] = _write_report(runtime, results, sandbox_root, keep_sandbox)
+            results["report"] = _write_report(
+                runtime,
+                results,
+                sandbox_root,
+                effective_keep,
+                resume=bool(getattr(config, "resume", False)),
+            )
 
     return results
 
@@ -1174,6 +1717,11 @@ def _print_run_summary(results: Dict[str, Any]) -> None:
     print("=" * 72)
     print(f"运行状态        {status}")
     print(f"完成轮次        {results.get('rounds')} 轮")
+    state_dir = (results.get("meta") or {}).get("state_dir")
+    if state_dir:
+        print(f"断点/控制面     {os.path.join(state_dir, 'state.json')}")
+    if results.get("dashboard"):
+        print(f"仪表盘          {results.get('dashboard')}")
     print(f"检查点          {len(results.get('checkpoints') or [])} 个")
     for checkpoint in results.get("checkpoints") or []:
         decay = checkpoint.get("decay") or {}
@@ -1250,6 +1798,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return EXIT_INVALID_ARGS
 
     _apply_run_mode(config, args)
+    resume_error = _apply_resume(config)
+    if resume_error:
+        _log("ERROR", resume_error)
+        return EXIT_INVALID_ARGS
     if str(getattr(args, "snapshot", "") or "").strip() and not getattr(
         args, "audit_dry_run", False
     ):

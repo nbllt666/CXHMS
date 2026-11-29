@@ -6,16 +6,18 @@
 
 ### 变更内容
 - **数据契约修订（PATCH）**：`memory.json` 的 `type` enum 由 3 值扩为 5 值，新增 `diary`、`conversation_summary`；同步更新字段描述说明两者来源
+- **数据契约修订（PATCH）**：`memory.json` 的 `emotion_score` 删除 `maximum: 1`（保留 `minimum: 0`），描述改为「>=0，无上限」
 
 ### 变更原因
-- 现网调用方长期写入 `diary`（`backend/core/tools/summary_tools.py:324`）与 `conversation_summary`（`backend/core/memory/secondary_router.py:776`、`backend/api/routers/context.py:281`），与 1.3.0 的 enum 冲突，导致 rules-3「不符合契约的数据禁止入库」无法接线
-- 人类显式授权（V-20261129-01 裁决 A）：修订契约以对齐既有实现语义，而非改动调用方语义
-- 同日 `MemoryManager.write_memory` 接线契约校验（`_validate_memory_payload`），PATCH 后校验方可启用
+- `type`：现网调用方长期写入 `diary`（`backend/core/tools/summary_tools.py:324`）与 `conversation_summary`（`backend/core/memory/secondary_router.py:776`、`backend/api/routers/context.py:281`），与 1.3.0 的 enum 冲突，导致 rules-3「不符合契约的数据禁止入库」无法接线；人类显式授权（V-20261129-01 裁决 A）
+- `emotion_score`：情绪强度按 `|polarity| × memory.emotion_intensity_scale` 计算，可超过 1，与 `maximum: 1` 冲突（`POST /api/memories` 400）；项目负责人明确授权取消上限（见 `.trae/documents/20261129_模块0_取消情绪分数契约上限.md`，V-20261129-05 登记）
+- 同日 `MemoryManager.write_memory` 接线契约校验（`_validate_memory_payload`），两项 PATCH 后校验方可全字段启用
 
 ### 影响范围
-- 仅放宽 `type` 取值域，无字段新增/删除、无类型变更、无必填性反转 → 既有消费方不受影响
-- `POST /api/memories` 等入口此前可写入任意 `type` 字符串，接线后将按 enum 拒绝未知值（400），属预期收紧
-- 版本序列：`1.3.0` → `1.3.1`（PATCH）
+- 仅调整 `type` 取值域与 `emotion_score` 上界，无字段新增/删除、无类型变更、无必填性反转 → 既有消费方不受影响
+- `POST /api/memories` 此前可写入任意 `type` 字符串，接线后按 enum 拒绝未知值（400），属预期收紧
+- `emotion_score` 可大于 1 时，衰减/召回公式中的 `abs(emotion_score)` 会放大权重；默认系数 1.0 时值域仍是 `[0,1]`，仅显式调高系数才越界，属预期行为
+- 版本序列：`1.3.0` → `1.3.1`（PATCH，同日两项修订合并记入本版本）
 
 ## [1.3.0] - 2026-11-01
 

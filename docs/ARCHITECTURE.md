@@ -973,7 +973,7 @@ acp:
 | v1.0.2 | 2026-07-04 | jsonschema 严格化 |
 | v1.1.0 | 2026-07-14 | AnythingLLM 兼容层（2 schema + 1 .pyi）|
 | v1.2.0 | 2026-07-16 | RADIX-Lite 4 新模块契约（6 schema + 6 .pyi + 1 config + 6 Mock）|
-| v1.3.1 | 2026-11-29 | `memory.json` 的 `type` enum 扩为 5 值（新增 `diary` / `conversation_summary`），无新增资产 |
+| v1.3.1 | 2026-11-29 | `memory.json`：`type` enum 扩为 5 值（新增 `diary` / `conversation_summary`）+ 取消 `emotion_score` 上限；无新增资产 |
 | v1.3.0 | 2026-11-01 | 模块11 独立知识库契约（1 schema + 1 .pyi + 1 config + 1 Mock）|
 
 ### 13.2 v1.3.0 契约清单

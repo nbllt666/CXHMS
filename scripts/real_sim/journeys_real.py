@@ -21,11 +21,140 @@ import random
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from scripts.real_sim.client import RealClient
+from scripts.real_sim.state import RunStopped
 from scripts.sandbox_longterm.latency import percentile
 from scripts.sandbox_longterm.persona import TOPICS, Persona
 
 DEFAULT_AGENT = "default"
 WEIGHTS_3D = (0.35, 0.25, 0.4)
+# 早/午/晚三段的对话轮次分配权重（每日轮次由 --turns-per-day 决定）
+SEGMENT_TURN_WEIGHTS = (0.2, 0.2, 0.6)
+
+
+# --------------------------------------------------------------------------- #
+# 轮次分配
+# --------------------------------------------------------------------------- #
+
+
+def split_turns(
+    turns_per_day: int, weights: Sequence[float] = SEGMENT_TURN_WEIGHTS
+) -> List[int]:
+    """把每日轮次按权重分到早/午/晚，用最大余数法保证总和精确等于输入。
+
+    Args:
+        turns_per_day: 每日对话轮次（>=0）。
+        weights: 三段权重（默认 20% / 20% / 60%）。
+
+    Returns:
+        长度为 3 的整数列表，元素之和等于 ``turns_per_day``。
+
+    Raises:
+        ValueError: 权重列表为空或总和为 0。
+    """
+    total = max(0, int(turns_per_day))
+    count = len(weights)
+    if count == 0:
+        raise ValueError("weights 不能为空")
+    weight_sum = float(sum(weights))
+    if weight_sum <= 0:
+        raise ValueError("weights 之和必须 > 0")
+
+    raw = [total * float(weight) / weight_sum for weight in weights]
+    result = [int(value) for value in raw]
+    remainder = total - sum(result)
+    # 余数按小数部分从大到小分配（并列时保持早→午→晚的稳定顺序）
+    order = sorted(range(count), key=lambda index: (-(raw[index] - result[index]), index))
+    for index in order[:remainder]:
+        result[index] += 1
+    return result
+
+
+def turns_per_day_of(config: Any) -> int:
+    """从配置读取每日轮次（缺省 3，与历史口径一致）。"""
+    try:
+        value = int(getattr(config, "turns_per_day", 3) or 3)
+    except (TypeError, ValueError):
+        value = 3
+    return max(0, value)
+
+
+def _converse(
+    client: RealClient,
+    persona: Persona,
+    day: int,
+    turns: int,
+    topics: Sequence[Any],
+    user_agent: Optional[Any] = None,
+    history: Optional[List[Dict[str, str]]] = None,
+    stream: bool = False,
+    on_turn: Optional[Callable[[], str]] = None,
+) -> int:
+    """在同一 session 内连续对话 ``turns`` 轮，返回实际发起的轮次数。
+
+    用户发言优先由 ``user_agent`` 生成（``scripted`` / ``llm`` / ``hybrid``），
+    未注入时回落到 ``Persona`` 模板（与旧口径一致）。助手回复追加进 ``history``，
+    供下一轮追问引用，形成连续追问而非彼此无关的孤立提问。
+
+    Args:
+        client: 真实调用器。
+        persona: 人格模板（用户发言兜底生成）。
+        day: 模拟日。
+        turns: 本段轮次数。
+        topics: 本段主题列表。
+        user_agent: 用户侧 agent（可为 ``None``）。
+        history: 当日会话历史（就地追加 user/assistant 两条）。
+        stream: ``True`` 走 ``stream_chat``，否则走同步 ``chat``。
+        on_turn: 每轮开始前的控制面回调；返回 ``stop`` 时抛
+            :class:`RunStopped` 让编排层优雅收尾。
+
+    Returns:
+        实际发起的轮次数。
+
+    Raises:
+        RunStopped: 控制面要求停止。
+    """
+    done = 0
+    for index in range(max(0, int(turns))):
+        if on_turn is not None:
+            reason = str(on_turn() or "")
+            if reason == "stop":
+                raise RunStopped("控制面要求停止")
+        topic = topics[index % len(topics)] if topics else None
+        message = _user_message(user_agent, persona, day, index, topic, history)
+        if history is not None:
+            history.append({"role": "user", "text": message})
+        if stream:
+            result = _safe(client.stream_chat, message, DEFAULT_AGENT, day)
+            reply = str((result or {}).get("content") or "") if isinstance(result, dict) else ""
+        else:
+            reply = str(_safe(client.chat, message, DEFAULT_AGENT, day) or "")
+        if history is not None and reply:
+            history.append({"role": "assistant", "text": reply})
+        done += 1
+    return done
+
+
+def _user_message(
+    user_agent: Optional[Any],
+    persona: Persona,
+    day: int,
+    turn_index: int,
+    topic: Any,
+    history: Optional[List[Dict[str, str]]],
+) -> str:
+    """生成一条用户发言：agent 优先，异常/空串回落到 Persona 模板。"""
+    if user_agent is not None:
+        try:
+            text = str(
+                user_agent.next_message(persona, day, turn_index, topic, history) or ""
+            ).strip()
+        except Exception:
+            text = ""
+        if text:
+            return text
+    if topic is not None:
+        return str(persona.chat_message(topic, day))
+    return str(persona.chit_chat(random.Random(persona.seed + day * 31 + turn_index)))
 
 
 # --------------------------------------------------------------------------- #
@@ -111,8 +240,11 @@ def morning(
     config: Any,
     day: int,
     truth: List[Dict[str, Any]],
+    user_agent: Optional[Any] = None,
+    history: Optional[List[Dict[str, str]]] = None,
+    on_turn: Optional[Callable[[], str]] = None,
 ) -> Dict[str, Any]:
-    """写 1–3 条记忆 → 1 次同步对话 → 1 次关键词检索。"""
+    """写 1–3 条记忆 → 本段对话轮次（默认 1）→ 1 次关键词检索。"""
     start = len(client.records)
     rng = random.Random(persona.seed + day * 7)
     segment = persona.daily_plan(day)[0]
@@ -158,7 +290,16 @@ def morning(
         )
         written += 1
 
-    _safe(client.chat, persona.chat_message(topics[0], day), agent_id, day)
+    turns = _converse(
+        client,
+        persona,
+        day,
+        split_turns(turns_per_day_of(config))[0],
+        topics,
+        user_agent=user_agent,
+        history=history,
+        on_turn=on_turn,
+    )
     _safe(
         client.request,
         "memory.search",
@@ -171,6 +312,7 @@ def morning(
 
     stats = _journey_stats(client, start)
     stats["written"] = written
+    stats["chat_turns"] = turns
     return stats
 
 
@@ -185,8 +327,11 @@ def noon(
     config: Any,
     day: int,
     truth: List[Dict[str, Any]],
+    user_agent: Optional[Any] = None,
+    history: Optional[List[Dict[str, str]]] = None,
+    on_turn: Optional[Callable[[], str]] = None,
 ) -> Dict[str, Any]:
-    """语义检索 → 3D 检索 → 读取/更新/召回 → 知识库写入 + 检索。"""
+    """语义检索 → 3D 检索 → 读取/更新/召回 → 知识库写入 + 检索 → 本段对话轮次。"""
     start = len(client.records)
     segment = persona.daily_plan(day)[1]
     topics = _topics(segment, day)
@@ -258,8 +403,20 @@ def noon(
         json_body={"query": topic.query, "top_k": 5},
     )
 
+    turns = _converse(
+        client,
+        persona,
+        day,
+        split_turns(turns_per_day_of(config))[1],
+        topics,
+        user_agent=user_agent,
+        history=history,
+        on_turn=on_turn,
+    )
+
     stats = _journey_stats(client, start)
     stats["target_id"] = target
+    stats["chat_turns"] = turns
     return stats
 
 
@@ -274,21 +431,27 @@ def evening(
     config: Any,
     day: int,
     truth: List[Dict[str, Any]],
+    user_agent: Optional[Any] = None,
+    history: Optional[List[Dict[str, str]]] = None,
+    on_turn: Optional[Callable[[], str]] = None,
 ) -> Dict[str, Any]:
-    """1–3 轮流式对话，随后摘要/批量/归档/图谱/文档（后两者失败不中断）。"""
+    """本段对话轮次（默认 2，流式）→ 摘要/批量/归档/图谱/文档（后两者失败不中断）。"""
     start = len(client.records)
     rng = random.Random(persona.seed + day * 31)
     segment = persona.daily_plan(day)[2]
     topics = _topics(segment, day)
-    turns = rng.randint(1, 3)
 
-    for index in range(turns):
-        message = (
-            persona.chat_message(topics[index % len(topics)], day)
-            if index % 2 == 0
-            else persona.chit_chat(rng)
-        )
-        _safe(client.stream_chat, message, DEFAULT_AGENT, day)
+    turns = _converse(
+        client,
+        persona,
+        day,
+        split_turns(turns_per_day_of(config))[2],
+        topics,
+        user_agent=user_agent,
+        history=history,
+        stream=True,
+        on_turn=on_turn,
+    )
 
     # 上下文摘要（当日记录/日记）
     _safe(

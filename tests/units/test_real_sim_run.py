@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 from types import SimpleNamespace
+from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
@@ -23,6 +24,7 @@ from scripts.real_sim import client as client_module
 from scripts.real_sim import clock as clock_module
 from scripts.real_sim import journeys_real, service
 from scripts.real_sim import run as run_module
+from scripts.real_sim import user_agent as user_agent_module
 from scripts.real_sim.contracts import ServiceHandle
 
 VALID_VERDICTS = {"PASS", "WARN", "FAIL"}
@@ -260,6 +262,27 @@ def test_real_run_requires_confirm_switch(monkeypatch, dry_calls):
     assert dry_calls["journeys"] == []
 
 
+def test_checkpoints_keep_target_and_collected_day(tmp_path, monkeypatch, dry_calls):
+    """``--stride 7`` 时 1/7 两个计划检查点被同一次推进采集，仍须各自可区分。"""
+    fake_repo = _make_fake_repo(tmp_path)
+    monkeypatch.setattr(run_module, "_REPO_ROOT", fake_repo)
+    _patch_dry_runtime(monkeypatch, dry_calls)
+
+    sandbox = tmp_path / "sandbox"
+    code = run_module.main(
+        ["--dry-integration", "--days", "30", "--stride", "7", "--audit-every", "365",
+         "--audit-dry-run", "--data-root", str(sandbox)]
+    )
+
+    assert code == 0
+    metrics = json.loads((sandbox / "report" / "metrics.json").read_text(encoding="utf-8"))
+    checkpoints = metrics["checkpoints"]
+    assert [item["target_day"] for item in checkpoints] == [1, 7, 30]
+    # 前两个计划点在同一次推进（elapsed=7）时被采集，最终点落在第 30 天
+    assert [item["collected_day"] for item in checkpoints] == [7, 7, 30]
+    assert [item["day"] for item in checkpoints] == [7, 7, 30]
+
+
 # --------------------------------------------------------------------------- #
 # 召回探测 / 时钟错误上报（GN-004 阻断项 B2 与警示项 W6）
 # --------------------------------------------------------------------------- #
@@ -347,3 +370,329 @@ def test_clock_advance_errors_are_reported(tmp_path, monkeypatch, dry_calls):
     assert metrics["clock_degraded"] is True
     assert len(metrics["clock_errors"]) == 2
     assert "锁冲突" in metrics["clock_errors"][0]
+
+
+# --------------------------------------------------------------------------- #
+# 高强度框架：断点 / 控制面 / 面板指标
+# --------------------------------------------------------------------------- #
+
+
+def test_dry_run_writes_breakpoint_and_state(tmp_path, monkeypatch, dry_calls):
+    """干跑也要落断点、参数回显与面板指标快照，且轮次参数生效。"""
+    fake_repo = _make_fake_repo(tmp_path)
+    monkeypatch.setattr(run_module, "_REPO_ROOT", fake_repo)
+    _patch_dry_runtime(monkeypatch, dry_calls)
+
+    sandbox = tmp_path / "sandbox"
+    code = run_module.main(
+        ["--dry-integration", "--days", "2", "--stride", "1", "--audit-every", "2",
+         "--audit-dry-run", "--turns-per-day", "6", "--probe-every", "2",
+         "--data-root", str(sandbox)]
+    )
+
+    assert code == 0
+    run_dir = sandbox / "run"
+    state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["status"] == "completed"
+    assert state["iteration"] == 2
+    assert state["target_days"] == 2
+    assert state["turns_per_day"] == 6
+    assert state["params"]["probe_every"] == 2
+
+    info = json.loads((run_dir / "run_info.json").read_text(encoding="utf-8"))
+    assert info["turns_per_day"] == 6
+    assert info["user_agent"] == "scripted"
+    assert (run_dir / "control.json").is_file()
+
+    snapshot = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
+    assert snapshot["status"] == "completed"
+    assert snapshot["iteration"] == 2
+    assert "audit" in snapshot and snapshot["audit"]["cycles"] == 1
+
+
+def test_run_control_pauses_until_resume(tmp_path):
+    """暂停指令阻塞等待「继续」，恢复后状态回到 running。"""
+    from scripts.real_sim import state as state_module
+
+    store = state_module.StateStore(str(tmp_path / "run"))
+    store.ensure()
+    state = state_module.RunState(status=state_module.STATUS_RUNNING)
+    store.save_state(state)
+    control = run_module._RunControl(
+        store, state_module.ControlWatcher(store), state, pause_poll_s=0.05
+    )
+
+    store.write_control(state_module.COMMAND_PAUSE)
+
+    import threading
+    import time
+
+    def resume_later() -> None:
+        time.sleep(0.2)
+        store.write_control(state_module.COMMAND_RESUME)
+
+    thread = threading.Thread(target=resume_later)
+    thread.start()
+    try:
+        assert control.poll() == ""
+    finally:
+        thread.join()
+
+    assert control.pauses == 1
+    assert state.status == state_module.STATUS_RUNNING
+
+
+def test_run_control_stop_returns_stop(tmp_path):
+    from scripts.real_sim import state as state_module
+
+    store = state_module.StateStore(str(tmp_path / "run"))
+    store.ensure()
+    state = state_module.RunState(status=state_module.STATUS_RUNNING)
+    store.save_state(state)
+    control = run_module._RunControl(
+        store, state_module.ControlWatcher(store), state, pause_poll_s=0.05
+    )
+    store.write_control(state_module.COMMAND_STOP)
+
+    assert control.poll() == "stop"
+    assert control.stop_requested is True
+
+
+def test_apply_resume_restores_breakpoint(tmp_path):
+    from scripts.real_sim import state as state_module
+    from scripts.real_sim.contracts import RealSimConfig
+
+    sandbox = tmp_path / "sandbox"
+    store = state_module.StateStore(str(sandbox / "run"))
+    store.ensure()
+    store.save_state(
+        state_module.RunState(iteration=2, day=60, target_days=365, stride=30)
+    )
+
+    config = RealSimConfig(data_root=str(sandbox), resume=True)
+
+    assert run_module._apply_resume(config) is None
+    assert (config.days, config.stride) == (365, 30)
+    assert config.resume_iteration == 2
+
+
+def test_apply_resume_reports_missing_state(tmp_path):
+    from scripts.real_sim.contracts import RealSimConfig
+
+    config = RealSimConfig(data_root=str(tmp_path / "nowhere"), resume=True)
+
+    error = run_module._apply_resume(config)
+
+    assert error and "未找到 state.json" in error
+
+
+def test_probe_every_throttles_recall_probes():
+    """probe_every=2 时 3 轮对话只探测 2 次（第 1、3 轮）。"""
+    client = _RecallClient()
+
+    run_module._instrument_replies(client, probe_every=2)
+    for _ in range(3):
+        client.chat("你还记得团子吗？", "default", 3)
+
+    assert len(client.queries) == 2
+
+
+def test_stop_keeps_sandbox_and_breakpoint(tmp_path, monkeypatch, dry_calls):
+    """控制面停止后必须保留沙盒与断点（否则 --resume 无从续跑）。"""
+    from scripts.real_sim import state as state_module
+
+    fake_repo = _make_fake_repo(tmp_path)
+    monkeypatch.setattr(run_module, "_REPO_ROOT", fake_repo)
+    _patch_dry_runtime(monkeypatch, dry_calls)
+
+    def stopping_drive(runtime, config, plan, client, persona, handle, sandbox_root,
+                       results, started, control=None, user_agent=None):
+        control.store.write_control(state_module.COMMAND_STOP)
+        return run_module._stop_drive(control, results, 0, 0, 0, [], client, runtime)
+
+    monkeypatch.setattr(run_module, "_drive", stopping_drive)
+
+    sandbox = tmp_path / "sandbox"
+    code = run_module.main(
+        ["--dry-integration", "--days", "2", "--stride", "1", "--audit-every", "2",
+         "--audit-dry-run", "--data-root", str(sandbox)]
+    )
+
+    assert code == 0
+    state = json.loads((sandbox / "run" / "state.json").read_text(encoding="utf-8"))
+    assert state["status"] == "stopped"
+    assert (sandbox / "data").exists(), "停止后沙盒应保留，断点才可续跑"
+    assert (sandbox / "run" / "state.json").is_file()
+
+
+def test_dry_forces_scripted_agent(tmp_path, monkeypatch, dry_calls):
+    """干跑即使指定 llm/hybrid 也不得构造真实生成器（零网络）。"""
+    fake_repo = _make_fake_repo(tmp_path)
+    monkeypatch.setattr(run_module, "_REPO_ROOT", fake_repo)
+    _patch_dry_runtime(monkeypatch, dry_calls)
+
+    def boom(config, generate=None):
+        raise AssertionError("干跑不应调用 build_user_agent")
+
+    monkeypatch.setattr(user_agent_module, "build_user_agent", boom)
+
+    code = run_module.main(
+        ["--dry-integration", "--days", "1", "--stride", "1", "--audit-every", "1",
+         "--audit-dry-run", "--user-agent", "llm",
+         "--data-root", str(tmp_path / "sandbox")]
+    )
+
+    assert code == 0
+
+
+def test_sync_accumulates_counts_across_resume(tmp_path):
+    """续跑时计数以断点为基线累加，不能被本次进程的 records 覆盖。"""
+    from scripts.real_sim import state as state_module
+
+    store = state_module.StateStore(str(tmp_path / "run"))
+    store.ensure()
+    state = state_module.RunState(status="running", calls=10, ok=9, fail=1, llm_calls=8, turns=100)
+    store.save_state(state)
+    control = run_module._RunControl(
+        store, state_module.ControlWatcher(store), state, None, pause_poll_s=0.05
+    )
+    client = SimpleNamespace(
+        records=[
+            SimpleNamespace(ok=True, category="chat", latency_ms=1.0, error_kind=""),
+            SimpleNamespace(ok=False, category="memory_crud", latency_ms=1.0, error_kind="http_5xx"),
+        ]
+    )
+    runtime = SimpleNamespace(metrics=SimpleNamespace(
+        latency_summary=lambda records: {"overall": {}, "by_category": {}},
+        error_breakdown=lambda records: {"by_error_kind": {}},
+    ))
+
+    control.sync(iteration=3, day=90, turns=250, client=client, truth=[],
+                 runtime=runtime, results={"audit": {}}, checkpoint_index=1, audit_cycle=1)
+
+    assert (state.calls, state.ok, state.fail) == (12, 10, 2)
+    assert state.llm_calls == 9, "8 + 本次 1 次 chat"
+    assert state.checkpoint_index == 1 and state.audit_cycle == 1
+
+
+def test_abort_reason_counts_agent_llm_calls():
+    from scripts.real_sim.contracts import RealSimConfig
+
+    config = RealSimConfig(max_llm_calls=1)
+    client = SimpleNamespace(records=[])
+
+    assert run_module._abort_reason(config, client, 0, 0.0, extra_llm_calls=2)
+    assert not run_module._abort_reason(config, client, 0, 0.0, extra_llm_calls=1)
+
+
+def test_should_keep_sandbox_by_status():
+    """非正常完成必须保留沙盒（断点在沙盒内），正常完成仍尊重显式开关。"""
+    for status in ("stopped", "aborted_by_budget", "error"):
+        assert run_module._should_keep_sandbox(False, status) is True
+    assert run_module._should_keep_sandbox(False, "completed") is False
+    assert run_module._should_keep_sandbox(True, "completed") is True
+
+
+class _StepClock:
+    """只做逻辑累加的时钟替身（不碰 SQLite）。"""
+
+    def __init__(self, data_root: str) -> None:
+        self.elapsed_days = 0
+
+    def advance(self, step: int) -> Dict[str, Any]:
+        self.elapsed_days += int(step)
+        return {}
+
+
+def _drive_fixture(tmp_path: Path, stop_at: int) -> Dict[str, Any]:
+    """构造 ``_drive`` 所需的最小运行期命名空间与结果字典。"""
+
+    class _Journeys:
+        def __init__(self) -> None:
+            self.seen: List[int] = []
+
+        def _segment(self, client, persona, config, day, truth, **kwargs):
+            self.seen.append(day)
+            if day >= stop_at:
+                from scripts.real_sim.state import RunStopped
+
+                raise RunStopped("控制面要求停止")
+            return {"chat_turns": 1}
+
+        morning = noon = evening = _segment
+
+        def weekly_maintenance(self, *args, **kwargs):
+            return {}
+
+    metrics = SimpleNamespace(
+        decay_conformance=lambda *args: {},
+        recall_report=lambda *args: {},
+        context_report=lambda *args: {},
+        db_growth=lambda *args: {},
+        latency_summary=lambda records: {"overall": {}, "by_category": {}},
+        error_breakdown=lambda records: {"by_error_kind": {}},
+    )
+    return {
+        "runtime": SimpleNamespace(
+            clock=SimpleNamespace(ExternalClock=_StepClock),
+            journeys=_Journeys(),
+            metrics=metrics,
+        ),
+        "results": {
+            "status": "running",
+            "rounds": 0,
+            "checkpoints": [],
+            "audit": {"cycles": [], "files": [], "trend": {}},
+            "audit_degraded": [],
+            "run_errors": [],
+        },
+    }
+
+
+def test_drive_stop_then_resume_skips_collected_checkpoints(tmp_path):
+    """先跑到第 1 轮后被停止，再续跑：应从第 2 天继续且不重采已完成的检查点。"""
+    from scripts.real_sim import state as state_module
+    from scripts.real_sim.contracts import RealSimConfig
+
+    store = state_module.StateStore(str(tmp_path / "run"))
+    store.ensure()
+    base_config = RealSimConfig(days=2, stride=1, audit_every=0, turns_per_day=3)
+    state = run_module._build_run_state(base_config, store.root)
+    store.save_state(state)
+    plan = SimpleNamespace(iterations=2, checkpoints=[1])
+    handle = SimpleNamespace(data_root=str(tmp_path / "data"))
+    client = SimpleNamespace(records=[])
+
+    first = _drive_fixture(tmp_path, stop_at=1)
+    control = run_module._RunControl(
+        store, state_module.ControlWatcher(store), state, None, pause_poll_s=0.05
+    )
+    run_module._drive(
+        first["runtime"], base_config, plan, client, None, handle, str(tmp_path),
+        first["results"], 0.0, control=control,
+    )
+
+    assert first["results"]["status"] == "stopped"
+    assert state.iteration == 1, "第 1 轮已同步落盘"
+    assert state.checkpoint_index == 1
+    assert len(first["results"]["checkpoints"]) == 1
+
+    resumed_config = RealSimConfig(days=2, stride=1, audit_every=0, turns_per_day=3)
+    resumed_config.resume_iteration = 1
+    second = _drive_fixture(tmp_path, stop_at=99)
+    resumed_state = store.load_state()
+    control2 = run_module._RunControl(
+        store, state_module.ControlWatcher(store), resumed_state, None, pause_poll_s=0.05
+    )
+    run_module._drive(
+        second["runtime"], resumed_config, plan, client, None, handle, str(tmp_path),
+        second["results"], 0.0, control=control2,
+    )
+
+    assert resumed_state.iteration == 2
+    assert resumed_state.day == 2
+    assert second["results"]["checkpoints"] == [], "已完成的检查点不得重采"
+    assert set(second["runtime"].journeys.seen) == {1}, "续跑只推进剩下的第 2 天"
+
+
+

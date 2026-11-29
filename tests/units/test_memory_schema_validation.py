@@ -166,6 +166,23 @@ def test_memory_type_out_of_enum_raises():
     assert "type" in str(exc_info.value)
 
 
+def test_emotion_score_above_one_is_allowed():
+    """emotion_score 无上限（1.3.1 PATCH 取消 maximum），>1 可通过校验。"""
+    from backend.core.memory.manager import _validate_memory_payload
+
+    _validate_memory_payload(_payload(emotion_score=1.6))
+
+
+def test_negative_emotion_score_rejected():
+    """emotion_score 仍受 minimum: 0 约束，负值被拒。"""
+    from backend.core.memory.manager import _validate_memory_payload
+
+    with pytest.raises(ValueError) as exc_info:
+        _validate_memory_payload(_payload(emotion_score=-0.1))
+
+    assert "emotion_score" in str(exc_info.value)
+
+
 # --------------------------------------------------------------------------- #
 # 3. schema 缺失 → 降级跳过校验
 # --------------------------------------------------------------------------- #

@@ -38,6 +38,9 @@ _INT_CHECKS = (
     ("stride", "--stride"),
     ("workers", "--workers"),
     ("audit_every", "--audit-every"),
+    ("turns_per_day", "--turns-per-day"),
+    ("hybrid_every", "--hybrid-every"),
+    ("probe_every", "--probe-every"),
 )
 
 
@@ -102,6 +105,53 @@ def add_common_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
         help="真实耗时预算（小时，0 表示不设闸门）",
     )
     parser.add_argument(
+        "--turns-per-day",
+        type=int,
+        default=_DEFAULTS.turns_per_day,
+        help="每个模拟日的对话轮次（>=1，默认 3；真实高强度使用可达 300）",
+    )
+    parser.add_argument(
+        "--user-agent",
+        default=_DEFAULTS.user_agent,
+        choices=("scripted", "llm", "hybrid"),
+        help="对话发起方：scripted 模板（零额外 LLM）/ llm 每轮真实模型 / hybrid 每 K 轮模型",
+    )
+    parser.add_argument(
+        "--hybrid-every",
+        type=int,
+        default=_DEFAULTS.hybrid_every,
+        help="hybrid 模式下每多少轮用一次真实模型生成用户发言（>=1，默认 10）",
+    )
+    parser.add_argument(
+        "--probe-every",
+        type=int,
+        default=_DEFAULTS.probe_every,
+        help="每多少轮做一次召回探针（>=1，默认 1；高强度档可调大以控制开销）",
+    )
+    parser.add_argument(
+        "--state-dir",
+        default=_DEFAULTS.state_dir,
+        help="断点/控制面目录（留空 = <data-root>/run）",
+    )
+    parser.add_argument(
+        "--dashboard-port",
+        type=int,
+        default=_DEFAULTS.dashboard_port,
+        help="仪表盘端口（0 表示不启动；启动后仅监听 127.0.0.1）",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        default=_DEFAULTS.resume,
+        help="从 state.json 的已完成轮次继续（需 --data-root 指向同一沙盒）",
+    )
+    parser.add_argument(
+        "--pause-poll-s",
+        type=float,
+        default=_DEFAULTS.pause_poll_s,
+        help="暂停状态下轮询控制面的间隔（秒，默认 1.0）",
+    )
+    parser.add_argument(
         "--max-llm-calls",
         type=int,
         default=_DEFAULTS.max_llm_calls,
@@ -116,7 +166,7 @@ def add_common_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
         "--keep-sandbox",
         action="store_true",
         default=_DEFAULTS.keep_sandbox,
-        help="运行结束后保留沙盒目录（默认清理）",
+        help="运行结束后保留沙盒目录（默认清理）。真实长跑建议开启：断点与 calls/truth 流水都在沙盒内",
     )
     parser.add_argument(
         "--plan-only",
@@ -288,3 +338,23 @@ def _validate(config: RealSimConfig) -> None:
             f"当前值：{backend!r}"
         )
     config.sandbox_vector_backend = backend
+
+    try:
+        port = int(getattr(config, "dashboard_port", 0) or 0)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"--dashboard-port 必须是整数，当前值：{config.dashboard_port!r}"
+        ) from None
+    if port < 0 or port > 65535:
+        raise ValueError(f"--dashboard-port 必须在 0~65535 之间，当前值：{port}")
+    config.dashboard_port = port
+
+    try:
+        poll = float(getattr(config, "pause_poll_s", 1.0) or 1.0)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"--pause-poll-s 必须是数字，当前值：{config.pause_poll_s!r}"
+        ) from None
+    if poll <= 0:
+        raise ValueError(f"--pause-poll-s 必须 > 0，当前值：{poll}")
+    config.pause_poll_s = poll

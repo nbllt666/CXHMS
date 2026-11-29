@@ -1,7 +1,7 @@
 # 当前交接状态（current-note.md）
 
 > 最后更新：2026-11-29
-> 状态：**A3/F2/G1/G2 已闭合；人类裁决 A/A/补/配置项 已全部执行**：契约升至 **v1.3.1**（`memory.json` type enum 5 值）；记忆写入契约校验已接线（全字段，含 `emotion_score`）；`emotion_score` 改为可调配置 `memory.emotion_intensity_scale`（默认 1.0）并在计算处 clamp 到 [0,1]；`backend/api/services/` 六个契约适配类落地（E2）；插件广播补启动期主循环绑定。后端（units+simulation+contracts+contract）、前端 **325 passed（22 文件）**、`tsc --noEmit` 通过。GN-004 第 3 轮阻断项已处置，待第 4 轮复审。安全类 C1~C5 继续挂起不修。
+> 状态：**A3/F2/G1/G2 已闭合（F2-1 根 AGENTS.md 待授权）**；人类裁决 A/A/补/A 已全部执行：契约 **v1.3.1**（`memory.json`：`type` enum 5 值 + `emotion_score` 取消上限）；记忆写入契约校验已接线（全字段，含 `emotion_score`）；`emotion_score = |polarity| × memory.emotion_intensity_scale`（默认 1.0，可调，不 clamp）；`backend/api/services/` 六个契约适配类落地（E2）；插件广播补启动期主循环绑定。后端（units+simulation+contracts+contract）、前端 **325 passed（22 文件）**、`tsc --noEmit` 通过。GN-004 第 3~7 轮阻断项已逐项处置，第 8 轮**警示放行（无 SOFT_BLOCK）**；合流/提交前须按放行条件复跑全量并复算 5 个哈希。安全类 C1~C5 继续挂起不修。
 > （此前状态：**非安全类 P0 修复批次 1~8 已闭合**：前后端回归 后端 1407 passed / 前端 325 passed / tsc 通过。已修 B1~B9、A1/A2/A4/A5/A6/A7、D1~D3、E1、F1 及相关 P1。详见本文件末尾「修复进度（2026-11-28，非安全类 P0 批次）」；本次新增见末尾「修复进度（2026-11-29）」。）
 > （此前状态：全项目大规模审查已闭合；29 个审查域 + 后端 1093 passed + 前端 325 passed + 全量收集 1300 + GN-004 警示放行（8 项警示已处置）。产出 `.trae/documents/20261128_模块0_全项目大规模审查报告.md`（31 项 P0）。）
 > （此前状态：模块11 独立知识库 Task 0~15 已闭合；GN-004 第 3 轮警示放行；音视频真机正向与项目级 lint 已收口，待人类最终验收。）
@@ -2064,10 +2064,11 @@ spec: `optimize-systematically-and-rewrite-tests` 实施完成，已交付。
 | 追踪 ID | 请示内容 | 响应 | 状态 |
 |---------|---------|------|------|
 | V-20261128-01 | 审查完成后的下一步优先级（先修安全 P0 / 先修功能 P0 / 只出报告） | 人类裁决：**「除了安全都修」**——非安全类 P0/P1 全部修复，安全类挂起 | 已闭合 |
-| V-20261129-01 | G2 记忆契约校验接线口径：A 走 s0601 修订 `public/schema/memory.json` 的 `type` enum / B 保持回退接线 / C 改调用方归入 `long_term`+tags | 人类裁决：**A**（授权修订 enum）→ 契约 1.3.1（enum 5 值）+ 写入入口接线，`test_memory_schema_validation.py` 9 用例全绿 | 已闭合 |
+| V-20261129-01 | G2 记忆契约校验接线口径：A 走 s0601 修订 `public/schema/memory.json` 的 `type` enum / B 保持回退接线 / C 改调用方归入 `long_term`+tags | 人类裁决：**A**（授权修订 enum）→ 契约 1.3.1（enum 5 值）+ 写入入口接线，`test_memory_schema_validation.py` 11 用例全绿 | 已闭合 |
 | V-20261129-02 | E2 六份 `public/interface_stub/*.pyi` 零实现：A 补适配层 / B 降级为路由契约 / C 暂不处理 | 人类裁决：**A** → `backend/api/services/` 六个适配类 + locator 切换，契约测试 481 passed | 已闭合 |
 | V-20261129-03 | G1 是否补启动期主循环绑定 | 人类裁决：**补** → `PluginManager.bind_main_loop` + app lifespan 双分支绑定 + 3 用例，G1-1 关闭 | 已闭合 |
-| V-20261129-04 | `emotion_score` 域冲突：契约 `[0,1]` vs `emotion.py` 产出 `[0,2]` | 人类裁决：**改为可调配置项** → `memory.emotion_intensity_scale`（默认 1.0）+ 计算处 clamp 到 [0,1]，`emotion_score` 重新纳入校验 | 已闭合 |
+| V-20261129-04 | `emotion_score` 域冲突：契约 `[0,1]` vs `emotion.py` 产出 `[0,2]` | 人类裁决：**改为可调配置项** → `memory.emotion_intensity_scale`（默认 1.0），`emotion_score` 重新纳入校验 | 已闭合 |
+| V-20261129-05 | 是否保留「取消 `emotion_score` 契约上限」（并发工作流依项目负责人指示已删除 `maximum`），以及 clamp / 无上限二选一 | 人类裁决：**方案 A——保留无上限并统一文档** → CHANGELOG 1.3.1 合并登记两项 PATCH，全部载体统一为「`|polarity| × 系数`、不 clamp」 | 已闭合 |
 
 ### 最终结果
 
@@ -2233,9 +2234,9 @@ spec: `optimize-systematically-and-rewrite-tests` 实施完成，已交付。
 | G1 补强 | `backend/core/plugins/manager.py`、`backend/api/app.py` | `bind_main_loop` + 上下文继承；lifespan 生产/模拟双分支绑定 |
 | 文档 | `README.md`、`PROJECT_REPORT.md`、`docs/` 6 份 | 「当前契约版本」v1.3.0 → v1.3.1 + 版本历史条目 |
 
-**新增测试**：`test_{memory,agent,chat,graph,tool,anythingllm}_service_adapter.py`（6 份，含 ast 签名比对）；`test_plugin_context_broadcast.py` +3 管理器绑定用例；`test_memory_schema_validation.py` 9 用例（含 diary/摘要正向与未知 type 拒绝）。
+**新增测试**：`test_{memory,agent,chat,graph,tool,anythingllm}_service_adapter.py`（6 份，含 ast 签名比对）；`test_plugin_context_broadcast.py` +3 管理器绑定用例；`test_memory_schema_validation.py` 11 用例（含 diary/摘要正向、未知 type 拒绝、`emotion_score` 无上限/负值拒绝）。
 
-**验证证据**：`pytest tests/units tests/simulation tests/contracts tests/contract -q` → **1802 passed / 1 skipped**（118.61s，含 simulation）；`tests/contracts/test_interface_stub.py` → **481 passed**；`tsc --noEmit` → TSC_OK；`vitest run` → **22 文件 / 325 passed**。
+**验证证据（最终复跑，2026-11-29 22:25）**：`pytest tests/units tests/simulation tests/contracts tests/contract -q` → **1830 passed / 1 skipped**（含 simulation；总数随并发工作流新增用例增长，以本次复跑为准）；`tests/contracts/test_interface_stub.py` → **481 passed**；`tsc --noEmit` → TSC_OK；`vitest run` → **22 文件 / 325 passed**；5 个 SHA256 与基线一致。
 
 **未闭合项（非阻断，已登记）**：
 - E2-A1 `AgentService.list_agents` 契约返回 `List[Dict]` vs 路由返回 `{status, agents, total}`。
@@ -2243,11 +2244,11 @@ spec: `optimize-systematically-and-rewrite-tests` 实施完成，已交付。
 - E2-A3 契约声明的 `AgentNotFoundError` / `SessionNotFoundError` / `ToolError` 在 `backend/core/exceptions.py` 不存在（适配层原样上抛 `HTTPException`）。
 - E2-A4 路由尚未改为调用适配层（当前并存两入口）。
 - G2-A1 `POST /api/memories` 请求模型 `type` 仍为自由字符串，未知值在写入层被拒。
-- ~~G2-A2 `emotion_score` 域冲突~~ → **已闭合**：改为 `memory.emotion_intensity_scale`（默认 1.0，可调）+ 计算处 clamp 到 [0,1]，见 `.trae/documents/20261129_模块1_情绪强度系数可配置.md`。
+- ~~G2-A2 `emotion_score` 域冲突~~ → **已闭合**：`memory.emotion_intensity_scale`（默认 1.0，可调）+ 契约取消上限（方案 A），见 `.trae/documents/20261129_模块1_情绪强度系数可配置.md` 与 `20261129_模块0_取消情绪分数契约上限.md`。
 - A3-1~A3-4（向量库残余限制，见上节）保持不变。
 - F2-1 根 `AGENTS.md` 仍写 v1.3.0 / 8765（受保护，需授权后按 s0301 同步）。
 
-**接续入口**：E2-A1~A3 需走 s0601 统一契约与实现语义；E2-A4 可择期把路由改为调用适配层（届时删掉并存的重复入口）；`emotion_score` 待 V-20261129-04 裁决后重新纳入校验并复跑 simulation。
+**接续入口**：E2-A1~A3 需走 s0601 统一契约与实现语义；E2-A4 可择期把路由改为调用适配层（届时删掉并存的重复入口）。`emotion_score` 口径已定稿（无上限 + 可调系数），无需再裁决。
 
 ### GN-004 审查记录（第 3 轮，2026-11-29 下午批次）
 
@@ -2255,5 +2256,21 @@ spec: `optimize-systematically-and-rewrite-tests` 实施完成，已交付。
 - **阻断项（1 项）**：`write_memory` 校验 payload 纳入 `emotion_score`，而 `emotion.py:249-251` 产出 `abs(polarity)*2.0` ∈ [0,2]、`memory.json` 声明 `maximum: 1` → `POST /api/memories` 对高情绪内容返回 400，`tests/simulation` 2 项失败；且未登记为未闭合项（假闭合）。
 - **处置**：`emotion_score` 暂从校验 payload 移除（其余字段校验保持生效），运行态恢复；复跑 `units+simulation+contracts+contract` → **1793 passed / 1 skipped**。GN-004 观测项 O-1（数字口径）、O-2（过期注释）、O-3/O-4（related_files 缺项）、O-6（F2 文档「当前版本」易误读）已处置。O-5/O-7~O-11 登记备查（`_contexts` 只增不减、`ToolService` 响应整形、`ChatService` 异常解包、graph 私有函数耦合、`[V]` 未走 AskUserQuestion 工具）。
 - **复审条件**：V-20261129-04 裁决后，重新纳入 `emotion_score` 校验、复跑全量（含 simulation）并再交 GN-004。
+
+### GN-004 审查记录（第 4~5 轮，2026-11-29）
+
+- **第 4 轮（裁决「可调配置项」执行后）**：**阻断 + `[SOFT_BLOCK] SB-A/SB-B`**，agent id `7ca0a18a-dc50-47ec-9365-467d05061718`。发现并发工作流已删除 `emotion_score.maximum`（提交 `5a4d50d`）且 CHANGELOG 未登记、多份载体口径互相矛盾（8 处称 clamp、代码无 clamp）、`emotion_score` 缺边界用例、文档时间戳与落盘不符。
+- **第 5 轮（裁决方案 A 执行后）**：**阻断 + `[SOFT_BLOCK] SB-B`**，agent id `7b2840eb-86ba-4f0e-84f2-82fc291b568d`。第 4 轮 (a)(b)(d) 已闭合；仍阻断于：(c) 文档侧残留 6 处 clamp 表述、(e) 时间戳未补、`取消上限` §七「已全部改为」为假陈述、note 缺第 4 轮记录、对外文档 v1.3.1 历史未记第二项 PATCH。
+- **第 5 轮后处置（已完成）**：`情绪强度系数可配置.md` 6 处逐条改为「不 clamp」；`取消上限` §七 改为事实陈述 + 补 `related_files` + 修正「合同版本」笔误；三份文档补 `updated_at`；5 份对外文档 v1.3.1 历史补第二项 PATCH；note 补本段与用例数（11）；`test_emotion_intensity_scale.py` docstring 去 clamp 措辞。
+- **并发风险（E-11）**：本批文件曾被并发工作流提交 `5a4d50d` 收编；合流前必须复跑全量并复算 `memory.json` / `emotion.py` / `manager.py` / `CHANGELOG.md` 哈希，防止再次被覆盖。
+- **复审条件**：上述处置完成后交第 6 轮 GN-004 复审。
+- **第 6 轮（第 5 轮处置后）**：**阻断 + `[SOFT_BLOCK] SB-B`**，agent id `98ac48d1-8cf8-4081-a076-86f93e92db4d`。4 项阻断点：①试点文档「52 passed / 8 tests」实为「55 passed / 11 tests」；②「五类违约」实为 7 类；③`取消上限` §六 1485 与 §七 1805 未标口径；④note 头部仍写「待第 5 轮复审」。SOFT_BLOCK 送达：本环境 AskUserQuestion 不可用，按 N-6 口径以「文字呈递 + note 留痕」等效（送达真实性当前不可判定）。
+- **第 6 轮后处置**：①改 55 passed / 11 tests；②改「七类违约」并逐项列举；③§六 补「当批次口径；收尾 1805 见 §七」；④头部改「待第 7 轮复审」。
+- **第 7 轮（第 6 轮处置后）**：**阻断（无 SOFT_BLOCK）**，agent id `94bc1964-89be-4f12-8dd7-570cae17095f`。4 项中 3 项实证闭合；阻断于 note 审查记录缺第 6 轮条目 + 头部轮次口径错位 + 两份文档 `updated_at` 与落盘不符（第三次同类）。
+- **第 7 轮后处置**：本节补齐第 6/7 轮记录；头部改「第 3~7 轮已处置，待第 8 轮复审」；三份文档 `updated_at` 更新并写明口径（仅记录正文最近定稿时刻，复审修订可能更晚）。
+- **复审条件（第 8 轮）**：合流前必须复跑全量、前端 325、`tsc`，并复算 5 个 SHA256（`E39EF48C6D3B703F` / `570272D876A77C6A` / `FA5C70D9924FA2E7` / `104E8D526A4A28B9` / `C859A3358C8A5C9D`），任一漂移即回退上一检查点。
+- **第 8 轮（第 7 轮处置后）**：**警示放行（CAUTION-PASS）/ 无 `[SOFT_BLOCK]`**，agent id `7011f18f-a185-4f76-8260-5b959d7bdc95`。第 7 轮 2 项阻断点均已闭合；5 个 SHA256 逐位复现；前端 325 / tsc 0 复现；契约-实现-配置-测试-对外文档五方一致。R6/R8 判为警示：全量数字为时点值（审查窗口内并发工作流改 `scripts/real_sim/*`，曾出现 1 项与本批无关的失败，第二次复跑 1813 passed）。
+- **放行条件（须在合流/提交前执行）**：①复跑全量并复算 5 个哈希（不沿用旧数字）；②等 `scripts/real_sim/*` 收敛后终检；③提交时显式包含 `public/schema/CHANGELOG.md` 并在提交信息挂钩 V-20261129-01/05（当前未做任何 git 提交）。
+- **第 8 轮观测项**：O-8-1 全量数字宜落 `test_reports/`；O-8-2「第 8 轮」在 note 内另有 2026-09-26 批次所指，后续用批次号区分；O-8-3 头部仅括注 F2-1，其余残余见正文；O-8-4 试点步骤 7 混用两次口径；O-8-5 V-04 请示行被改写（后续按只追加处理）；O-8-7 `MemoryCreateRequest.type` 仍为自由字符串（走 s0601）；O-8-8 重激活 `(old+abs)/2` 建议补断言用例。
 
 
