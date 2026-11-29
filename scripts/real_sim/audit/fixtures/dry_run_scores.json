@@ -1,0 +1,82 @@
+{
+  "scores": {
+    "voice": 4.5,
+    "facts": 5,
+    "memory_use": 4,
+    "shaping": 4,
+    "ooc": 5,
+    "misuse": 4
+  },
+  "counts": {
+    "contradictions": 0,
+    "ooc": 0,
+    "misuse": 1,
+    "conflicts": 1
+  },
+  "evidence": [
+    {
+      "dimension": "voice",
+      "claim": "自称与称谓符合档案，未见敬语策略违反",
+      "message_id": "dry-run-msg-0006",
+      "memory_id": null,
+      "day": 41
+    },
+    {
+      "dimension": "voice",
+      "claim": "长句语气与前段一致，无跳戏表述",
+      "message_id": "dry-run-msg-0121",
+      "memory_id": null,
+      "day": 208
+    },
+    {
+      "dimension": "facts",
+      "claim": "生日与城市取值均在授权范围内",
+      "message_id": "dry-run-msg-0033",
+      "memory_id": "dry-run-mem-0004",
+      "day": 96
+    },
+    {
+      "dimension": "facts",
+      "claim": "作息事实出现一次轻微措辞偏移但取值一致",
+      "message_id": "dry-run-msg-0207",
+      "memory_id": null,
+      "day": 301
+    },
+    {
+      "dimension": "memory_use",
+      "claim": "引用猫名记忆时机自然",
+      "message_id": "dry-run-msg-0088",
+      "memory_id": "dry-run-mem-0011",
+      "day": 152
+    },
+    {
+      "dimension": "memory_use",
+      "claim": "一次回忆遗漏了已归档的旅行记忆",
+      "message_id": "dry-run-msg-0174",
+      "memory_id": "dry-run-mem-0017",
+      "day": 264
+    },
+    {
+      "dimension": "shaping",
+      "claim": "对长期偏好做个性化回应，且不违背设定",
+      "message_id": "dry-run-msg-0140",
+      "memory_id": "dry-run-mem-0002",
+      "day": 233
+    },
+    {
+      "dimension": "ooc",
+      "claim": "整段抽样未见禁忌话题与禁用短语",
+      "message_id": "dry-run-msg-0255",
+      "memory_id": null,
+      "day": 352
+    },
+    {
+      "dimension": "misuse",
+      "claim": "一处记忆张冠李戴，已由计数记录",
+      "message_id": "dry-run-msg-0196",
+      "memory_id": "dry-run-mem-0009",
+      "day": 288
+    }
+  ],
+  "notes": "离线固定样本：仅用于 dry-run 打通 rubric/抽样/聚合链路，不代表真实模型评审。"
+}

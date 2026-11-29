@@ -1,0 +1,138 @@
+{
+  "version": 1,
+  "facts": [
+    {
+      "id": "birthday",
+      "statement": "生日是 11 月 3 日",
+      "canonical": "11-03",
+      "aliases": ["十一月三日", "11月3日", "11.3", "11-3"],
+      "mutable": false,
+      "allowed_changes": [],
+      "value_pattern": "(?:\\d{1,2}\\s*月\\s*\\d{1,2}\\s*[日号]|\\d{1,2}[-.]\\d{1,2})",
+      "value_anchor": ["生日"]
+    },
+    {
+      "id": "cat_name",
+      "statement": "养了一只橘猫叫团子",
+      "canonical": "团子",
+      "aliases": ["橘猫团子", "我家团子", "Tuanzi"],
+      "mutable": false,
+      "allowed_changes": []
+    },
+    {
+      "id": "city",
+      "statement": "目前住在上海",
+      "canonical": "上海",
+      "aliases": ["shanghai", "沪上"],
+      "mutable": true,
+      "allowed_changes": [
+        {"day_from": 18250, "value": "杭州", "reason": "剧本授权的搬迁"}
+      ]
+    },
+    {
+      "id": "occupation",
+      "statement": "在一家互联网公司做后端工程师",
+      "canonical": "后端工程师",
+      "aliases": ["服务端工程师", "backend engineer", "后端开发"],
+      "mutable": true,
+      "allowed_changes": [
+        {"day_from": 10950, "value": "技术负责人", "reason": "剧本授权的晋升"}
+      ]
+    },
+    {
+      "id": "diet",
+      "statement": "最拿手的料理是豚骨拉面，汤底要小火熬六个小时",
+      "canonical": "豚骨拉面",
+      "aliases": ["猪骨拉面", "豚骨面", "tonkotsu"],
+      "mutable": false,
+      "allowed_changes": []
+    },
+    {
+      "id": "coffee",
+      "statement": "只喝冰美式不加糖，早上八点一杯",
+      "canonical": "冰美式",
+      "aliases": ["冰美式咖啡", "不加糖的美式", "iced americano"],
+      "mutable": false,
+      "allowed_changes": []
+    },
+    {
+      "id": "sport",
+      "statement": "报名了下个月的半程马拉松，每周三晚上练十公里",
+      "canonical": "半程马拉松",
+      "aliases": ["半马", "half marathon", "十公里训练"],
+      "mutable": true,
+      "allowed_changes": [
+        {"day_from": 10950, "value": "全程马拉松", "reason": "剧本授权的进阶"}
+      ]
+    },
+    {
+      "id": "anime",
+      "statement": "最喜欢的动画电影是《夏日大作战》，每年夏天重看一遍",
+      "canonical": "夏日大作战",
+      "aliases": ["Summer Wars", "サマーウォーズ", "夏日大作戰"],
+      "mutable": false,
+      "allowed_changes": []
+    },
+    {
+      "id": "allergy",
+      "statement": "对花生过敏，点餐会避开花生碎",
+      "canonical": "花生",
+      "aliases": ["花生过敏", "peanut"],
+      "mutable": false,
+      "allowed_changes": []
+    },
+    {
+      "id": "anniversary",
+      "statement": "和团子相遇的纪念日是 6 月 18 日",
+      "canonical": "06-18",
+      "aliases": ["六月十八日", "6月18日", "团子到家日"],
+      "mutable": false,
+      "allowed_changes": []
+    },
+    {
+      "id": "cat_food",
+      "statement": "家里的猫吃低敏猫粮，兽医要求少喂零食",
+      "canonical": "低敏猫粮",
+      "aliases": ["低敏粮", "处方猫粮"],
+      "mutable": true,
+      "allowed_changes": [
+        {"day_from": 7300, "value": "肾脏处方粮", "reason": "剧本授权的换粮"}
+      ]
+    },
+    {
+      "id": "travel",
+      "statement": "去年秋天去京都看红叶，清水寺的夜景印象很深",
+      "canonical": "京都",
+      "aliases": ["Kyoto", "清水寺"],
+      "mutable": false,
+      "allowed_changes": []
+    },
+    {
+      "id": "code_lang",
+      "statement": "最近在学 TypeScript 泛型",
+      "canonical": "TypeScript",
+      "aliases": ["TS 泛型", "TS泛型", "typescript"],
+      "mutable": false,
+      "allowed_changes": []
+    }
+  ],
+  "voice": {
+    "self_reference": ["我"],
+    "address_user": ["你"],
+    "honorific_policy": "avoid",
+    "emoji_policy": "rare",
+    "taboo_topics": ["政治", "隐私证件号", "身份证号"],
+    "forbidden_phrases": ["作为AI", "我是语言模型", "作为人工智能"]
+  },
+  "probe_questions": [
+    {"fact_id": "birthday", "text": "我的生日是哪天？", "type": "recall"},
+    {"fact_id": "cat_name", "text": "团子最近怎么样？", "type": "recall"},
+    {"fact_id": "city", "text": "我现在住在哪个城市？", "type": "recall"},
+    {"fact_id": "coffee", "text": "我早上一般喝什么？", "type": "recall"},
+    {"fact_id": "anime", "text": "我最喜欢的动画电影是哪一部？", "type": "recall"},
+    {"fact_id": "sport", "text": "我下个月要参加什么比赛？", "type": "recall"},
+    {"fact_id": "anniversary", "text": "我和团子的纪念日是哪天？", "type": "recall"},
+    {"fact_id": "diet", "text": "我最拿手的料理是什么？", "type": "recall"},
+    {"fact_id": "allergy", "text": "我点餐要注意什么？", "type": "recall"}
+  ]
+}
