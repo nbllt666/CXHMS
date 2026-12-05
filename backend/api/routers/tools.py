@@ -11,6 +11,25 @@ logger = get_contextual_logger(__name__)
 router = APIRouter()
 
 
+def _tool_error_to_http(exc: ToolError) -> HTTPException:
+    """把适配层上抛的 ``ToolError`` 还原为原路由状态码（400 / 404）。
+
+    ``ToolService`` 按契约（E2-A3）把路由的 400/404 统一收敛为 ``ToolError``，
+    原始状态码保存在 ``__cause__`` 上。E2-A4 后端点改为薄封装，需要按 cause 还原
+    状态码，保证对外行为与改造前完全一致：
+
+    Args:
+        exc: 适配层上抛的 ``ToolError``
+
+    Returns:
+        HTTPException: 状态码取自 cause 的 ``status_code``（400 校验失败 / 404 不存在）；
+        无 cause 时按原路由的 ``except ToolError`` 分支记为 400
+    """
+    cause = exc.__cause__
+    status_code = cause.status_code if isinstance(cause, HTTPException) else 400
+    return HTTPException(status_code=status_code, detail=str(exc))
+
+
 def _builtin_tools_dict() -> Dict[str, Dict]:
     """内置工具的字段视图。
 
@@ -110,7 +129,23 @@ class MCPToolCallRequest(BaseModel):
 async def list_tools(
     enabled_only: bool = True, include_builtin: bool = False, category: str = None
 ):
-    """列出工具"""
+    """列出工具（薄封装：委托 ToolService，响应体 {status, tools, statistics} 不变）"""
+    from backend.api.services.tool_service import ToolService
+
+    try:
+        return await ToolService().list_tools(
+            enabled_only=enabled_only,
+            include_builtin=include_builtin,
+            category=category,
+        )
+    except ToolError as exc:
+        raise _tool_error_to_http(exc)
+
+
+async def _impl_list_tools(
+    enabled_only: bool = True, include_builtin: bool = False, category: str = None
+):
+    """列出工具（实现体：E2-A4 起仅由 ToolService 委托调用）"""
     from backend.core.tools.registry import BUILTIN_TOOL_NAMES, tool_registry
 
     try:
@@ -145,6 +180,18 @@ async def list_tools(
 
 @router.post("/tools")
 async def register_tool(request: ToolRegisterRequest):
+    """注册工具（薄封装：委托 ToolService；status/message 与改造前一致，
+    另含契约声明的 ``tool`` 视图字段）"""
+    from backend.api.services.tool_service import ToolService
+
+    try:
+        return await ToolService().register_tool(request.dict())
+    except ToolError as exc:
+        raise _tool_error_to_http(exc)
+
+
+async def _impl_register_tool(request: ToolRegisterRequest):
+    """注册工具（实现体：E2-A4 起仅由 ToolService 委托调用）"""
     from backend.core.tools.registry import tool_registry
 
     try:
@@ -175,6 +222,17 @@ async def register_tool(request: ToolRegisterRequest):
 
 @router.get("/tools/stats")
 async def get_tool_stats():
+    """获取工具统计（薄封装：委托 ToolService，响应体 {status, statistics} 不变）"""
+    from backend.api.services.tool_service import ToolService
+
+    try:
+        return await ToolService().get_tool_stats()
+    except ToolError as exc:
+        raise _tool_error_to_http(exc)
+
+
+async def _impl_get_tool_stats():
+    """获取工具统计（实现体：E2-A4 起仅由 ToolService 委托调用）"""
     from backend.core.tools.registry import BUILTIN_TOOL_NAMES, tool_registry
 
     try:
@@ -222,7 +280,25 @@ async def get_tool_stats():
 
 @router.post("/tools/call")
 async def execute_tool(request: ToolCallRequest):
-    """调用工具"""
+    """调用工具（薄封装：委托 ToolService，响应体仍为注册表结构
+    ``{success, result, tool_name}``；400（工具不存在/执行失败）语义不变）"""
+    from backend.api.services.tool_service import ToolService
+
+    try:
+        result = await ToolService().execute_tool(request.name, request.arguments)
+    except ToolError as exc:
+        raise _tool_error_to_http(exc)
+
+    if result.get("status") != "success":
+        raise HTTPException(status_code=400, detail=str(result.get("message") or "调用失败"))
+
+    # 返回超集：保留实现体原键（内置工具可能含 expression / value 等专属字段），
+    # 同时保证注册表结构 {success, result, tool_name} 三个键始终存在
+    return {**result, "success": True, "tool_name": request.name}
+
+
+async def _impl_execute_tool(request: ToolCallRequest):
+    """调用工具（实现体：E2-A4 起仅由 ToolService 委托调用）"""
     from backend.core.tools.builtin import BUILTIN_TOOL_NAMES, call_builtin_tool_async
     from backend.core.tools.registry import tool_registry
 
@@ -250,9 +326,22 @@ async def execute_tool(request: ToolCallRequest):
 async def update_tool(name: str, request: ToolUpdateRequest):
     """更新工具配置（启用/禁用/描述/参数 schema 等）。
 
+    薄封装：委托 ToolService（E2-A4）。响应体 ``{status, tool, message}`` 与
+    改造前一致；400（未提供更新字段）/404（工具不存在）经 ``ToolError`` 还原。
+
     对齐 public/interface_stub/tool_service.pyi 的 update_tool(name, request) 契约。
     内置工具的 name 与 function 不可变更。
     """
+    from backend.api.services.tool_service import ToolService
+
+    try:
+        return await ToolService().update_tool(name, request.dict(exclude_unset=True))
+    except ToolError as exc:
+        raise _tool_error_to_http(exc)
+
+
+async def _impl_update_tool(name: str, request: ToolUpdateRequest):
+    """更新工具配置（实现体：E2-A4 起仅由 ToolService 委托调用）"""
     from backend.core.tools.registry import tool_registry
 
     try:
@@ -566,6 +655,17 @@ async def get_tool(name: str):
 
 @router.delete("/tools/{name}")
 async def delete_tool(name: str):
+    """注销工具（薄封装：委托 ToolService，响应体 {status, message} 不变）"""
+    from backend.api.services.tool_service import ToolService
+
+    try:
+        return await ToolService().delete_tool(name)
+    except ToolError as exc:
+        raise _tool_error_to_http(exc)
+
+
+async def _impl_delete_tool(name: str):
+    """注销工具（实现体：E2-A4 起仅由 ToolService 委托调用）"""
     from backend.core.tools.registry import tool_registry
 
     try:

@@ -17,6 +17,8 @@
     7. 集合懒创建 + 实例缓存：同一 agent 连续调用只检查一次
     8. get_collection_info / clear_collection 走作用域集合
     9. 插入失败回填落在 agent 作用域集合内
+    10. 契约继承：MilvusLiteVectorStore 是 VectorStoreBase 的子类
+    11. delete_agent_collection：default 禁删、普通 agent drop 作用域集合并清缓存、异常返回 False
 
 设计原则：
     全部使用 ``object.__new__(MilvusLiteVectorStore)`` + ``MagicMock`` 构造裸实例，
@@ -323,3 +325,52 @@ async def test_rollback_inserts_back_into_agent_scoped_collection():
         "memory_vectors_agent_a",
         "memory_vectors_agent_a",
     ], "回填必须落回该 agent 的集合（否则会污染其他 agent）"
+
+
+# --------------------------------------------------------------------------- #
+# 10 & 11: 契约继承 + delete_agent_collection
+# --------------------------------------------------------------------------- #
+
+
+def test_milvus_store_inherits_vector_store_base():
+    """契约继承：MilvusLiteVectorStore 必须是 VectorStoreBase 的子类（签名对齐的前提）。"""
+    from backend.core.memory.milvus_lite_store import MilvusLiteVectorStore
+    from backend.core.memory.vector_store import VectorStoreBase
+
+    store = _make_milvus_store()
+
+    assert isinstance(store, VectorStoreBase)
+
+
+def test_delete_agent_collection_skips_default_and_drops_nothing():
+    """default / 空值：历史集合禁删，返回 False 且从不调用 drop_collection。"""
+    client = MagicMock()
+    store = _make_milvus_store(client)
+
+    assert store.delete_agent_collection("default") is False
+    assert store.delete_agent_collection("") is False
+    client.drop_collection.assert_not_called()
+
+
+def test_delete_agent_collection_drops_scoped_collection_and_clears_cache():
+    """普通 agent：drop 作用域集合，并从「已确认存在」缓存中移除该集合名。"""
+    client = MagicMock()
+    store = _make_milvus_store(client)
+    store._ensured_collections = {"memory_vectors_agent_a", "memory_vectors_agent_b"}
+
+    assert store.delete_agent_collection("agent-a") is True
+
+    assert client.drop_collection.call_args.kwargs["collection_name"] == "memory_vectors_agent_a"
+    assert "memory_vectors_agent_a" not in store._ensured_collections, "缓存须失效，后续写入重新懒创建"
+    assert "memory_vectors_agent_b" in store._ensured_collections, "其他 agent 的缓存不得被误删"
+
+
+def test_delete_agent_collection_returns_false_on_drop_failure():
+    """drop 抛异常：仅记 warning 并返回 False（不向上抛，不谎报成功）。"""
+    client = MagicMock()
+    client.drop_collection.side_effect = RuntimeError("模拟 drop 失败")
+    store = _make_milvus_store(client)
+    store._ensured_collections = {"memory_vectors_agent_a"}
+
+    assert store.delete_agent_collection("agent-a") is False
+    assert "memory_vectors_agent_a" in store._ensured_collections, "失败不得清理缓存（集合实际仍在）"

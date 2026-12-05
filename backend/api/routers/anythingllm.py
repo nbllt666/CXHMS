@@ -44,7 +44,24 @@ logger = get_contextual_logger(__name__)
 # ========== 认证依赖 ==========
 
 async def verify_api_key(authorization: Optional[str] = Header(None)) -> None:
-    """验证 Bearer token 认证。
+    """验证 Bearer token（薄封装：委托 AnythingLLMService，403 语义不变）。
+
+    当 security.api_key_enabled=false 时直接放行。
+    当 security.api_key_enabled=true 时校验 Authorization: Bearer <token>。
+
+    Args:
+        authorization: Authorization header 值，格式 "Bearer <token>"
+
+    Raises:
+        HTTPException(403): token 不匹配或缺失（当 api_key_enabled=true 时）
+    """
+    from backend.api.services.anythingllm_service import AnythingLLMService
+
+    return await AnythingLLMService().verify_api_key(authorization)
+
+
+async def _impl_verify_api_key(authorization: Optional[str] = Header(None)) -> None:
+    """验证 Bearer token（实现体：E2-A4 起仅由 AnythingLLMService 委托调用）。
 
     当 security.api_key_enabled=false 时直接放行。
     当 security.api_key_enabled=true 时校验 Authorization: Bearer <token>。
@@ -334,7 +351,14 @@ def _persist_chat(context_mgr, session_id: Optional[str], user_message: str, ass
 
 @router.get("/v1/auth")
 async def auth(authorization: Optional[str] = Header(None)):
-    """GET /v1/auth — 验证 API token。"""
+    """GET /v1/auth — 验证 API token（薄封装：委托 AnythingLLMService）。"""
+    from backend.api.services.anythingllm_service import AnythingLLMService
+
+    return await AnythingLLMService().auth()
+
+
+async def _impl_auth(authorization: Optional[str] = Header(None)):
+    """GET /v1/auth — 验证 API token（实现体：E2-A4 起仅由 AnythingLLMService 委托调用）。"""
     verify_api_key(authorization)
     return {"authenticated": True}
 
@@ -343,7 +367,14 @@ async def auth(authorization: Optional[str] = Header(None)):
 
 @router.get("/v1/openai/models")
 async def list_models(authorization: Optional[str] = Header(None)):
-    """GET /v1/openai/models — 列出可用模型。"""
+    """GET /v1/openai/models — 列出可用模型（薄封装：委托 AnythingLLMService）。"""
+    from backend.api.services.anythingllm_service import AnythingLLMService
+
+    return await AnythingLLMService().list_models()
+
+
+async def _impl_list_models(authorization: Optional[str] = Header(None)):
+    """GET /v1/openai/models — 列出可用模型（实现体：E2-A4 起仅由 AnythingLLMService 委托调用）。"""
     verify_api_key(authorization)
     models = _get_model_list()
     return {"object": "list", "data": models}
@@ -353,7 +384,18 @@ async def list_models(authorization: Optional[str] = Header(None)):
 
 @router.post("/v1/openai/chat/completions")
 async def chat_completions(request: OpenAIChatRequest, authorization: Optional[str] = Header(None)):
-    """POST /v1/openai/chat/completions — OpenAI 兼容聊天补全。"""
+    """POST /v1/openai/chat/completions — OpenAI 兼容聊天补全（薄封装：委托 AnythingLLMService）。
+
+    流式（stream=true）时原样返回适配层透传的 StreamingResponse，不二次包装，
+    SSE chunk 形状与改造前一致。
+    """
+    from backend.api.services.anythingllm_service import AnythingLLMService
+
+    return await AnythingLLMService().chat_completions(request.model_dump())
+
+
+async def _impl_chat_completions(request: OpenAIChatRequest, authorization: Optional[str] = Header(None)):
+    """POST /v1/openai/chat/completions — OpenAI 兼容聊天补全（实现体：E2-A4 起仅由 AnythingLLMService 委托调用）。"""
     verify_api_key(authorization)
 
     # 解析 model 字段
@@ -443,7 +485,14 @@ async def chat_completions(request: OpenAIChatRequest, authorization: Optional[s
 
 @router.get("/v1/workspaces")
 async def list_workspaces(authorization: Optional[str] = Header(None)):
-    """GET /v1/workspaces — 列出所有 workspace。"""
+    """GET /v1/workspaces — 列出所有 workspace（薄封装：委托 AnythingLLMService）。"""
+    from backend.api.services.anythingllm_service import AnythingLLMService
+
+    return await AnythingLLMService().list_workspaces()
+
+
+async def _impl_list_workspaces(authorization: Optional[str] = Header(None)):
+    """GET /v1/workspaces — 列出所有 workspace（实现体：E2-A4 起仅由 AnythingLLMService 委托调用）。"""
     verify_api_key(authorization)
     agents = _load_agents()
     workspaces = [_agent_to_workspace(a) for a in agents]
@@ -452,7 +501,14 @@ async def list_workspaces(authorization: Optional[str] = Header(None)):
 
 @router.post("/v1/workspace/new")
 async def create_workspace(request: WorkspaceCreateRequest, authorization: Optional[str] = Header(None)):
-    """POST /v1/workspace/new — 创建 workspace。"""
+    """POST /v1/workspace/new — 创建 workspace（薄封装：委托 AnythingLLMService）。"""
+    from backend.api.services.anythingllm_service import AnythingLLMService
+
+    return await AnythingLLMService().create_workspace(request.model_dump())
+
+
+async def _impl_create_workspace(request: WorkspaceCreateRequest, authorization: Optional[str] = Header(None)):
+    """POST /v1/workspace/new — 创建 workspace（实现体：E2-A4 起仅由 AnythingLLMService 委托调用）。"""
     verify_api_key(authorization)
 
     agents = _load_agents()
@@ -499,7 +555,14 @@ async def create_workspace(request: WorkspaceCreateRequest, authorization: Optio
 
 @router.get("/v1/workspace/{slug}")
 async def get_workspace(slug: str, authorization: Optional[str] = Header(None)):
-    """GET /v1/workspace/{slug} — 获取 workspace 详情。"""
+    """GET /v1/workspace/{slug} — 获取 workspace 详情（薄封装：委托 AnythingLLMService）。"""
+    from backend.api.services.anythingllm_service import AnythingLLMService
+
+    return await AnythingLLMService().get_workspace(slug)
+
+
+async def _impl_get_workspace(slug: str, authorization: Optional[str] = Header(None)):
+    """GET /v1/workspace/{slug} — 获取 workspace 详情（实现体：E2-A4 起仅由 AnythingLLMService 委托调用）。"""
     verify_api_key(authorization)
 
     agent = _find_agent_by_slug(slug)
@@ -512,7 +575,14 @@ async def get_workspace(slug: str, authorization: Optional[str] = Header(None)):
 
 @router.post("/v1/workspace/{slug}/update")
 async def update_workspace(slug: str, request: WorkspaceUpdateRequest, authorization: Optional[str] = Header(None)):
-    """POST /v1/workspace/{slug}/update — 更新 workspace 设置。"""
+    """POST /v1/workspace/{slug}/update — 更新 workspace 设置（薄封装：委托 AnythingLLMService）。"""
+    from backend.api.services.anythingllm_service import AnythingLLMService
+
+    return await AnythingLLMService().update_workspace(slug, request.model_dump())
+
+
+async def _impl_update_workspace(slug: str, request: WorkspaceUpdateRequest, authorization: Optional[str] = Header(None)):
+    """POST /v1/workspace/{slug}/update — 更新 workspace 设置（实现体：E2-A4 起仅由 AnythingLLMService 委托调用）。"""
     verify_api_key(authorization)
 
     agents = _load_agents()
@@ -544,7 +614,14 @@ async def update_workspace(slug: str, request: WorkspaceUpdateRequest, authoriza
 
 @router.delete("/v1/workspace/{slug}")
 async def delete_workspace(slug: str, authorization: Optional[str] = Header(None)):
-    """DELETE /v1/workspace/{slug} — 删除 workspace。"""
+    """DELETE /v1/workspace/{slug} — 删除 workspace（薄封装：委托 AnythingLLMService）。"""
+    from backend.api.services.anythingllm_service import AnythingLLMService
+
+    return await AnythingLLMService().delete_workspace(slug)
+
+
+async def _impl_delete_workspace(slug: str, authorization: Optional[str] = Header(None)):
+    """DELETE /v1/workspace/{slug} — 删除 workspace（实现体：E2-A4 起仅由 AnythingLLMService 委托调用）。"""
     verify_api_key(authorization)
 
     agents = _load_agents()
@@ -566,7 +643,21 @@ async def delete_workspace(slug: str, authorization: Optional[str] = Header(None
 
 @router.post("/v1/workspace/{slug}/chat")
 async def workspace_chat(slug: str, request: WorkspaceChatRequest, authorization: Optional[str] = Header(None)):
-    """POST /v1/workspace/{slug}/chat — 非流式 workspace 聊天。
+    """POST /v1/workspace/{slug}/chat — 非流式 workspace 聊天（薄封装：委托 AnythingLLMService）。
+
+    支持：
+    - mode: chat（完整历史+LLM）/ query（无历史+LLM）/ automatic（完整历史+LLM+工具）
+    - reset: true 时清空会话历史
+    - attachments: 文档附件解析为文本注入，图片附件传递给 LLM
+    - 历史持久化：用户消息和 LLM 响应保存到 context_manager
+    """
+    from backend.api.services.anythingllm_service import AnythingLLMService
+
+    return await AnythingLLMService().workspace_chat(slug, request.model_dump())
+
+
+async def _impl_workspace_chat(slug: str, request: WorkspaceChatRequest, authorization: Optional[str] = Header(None)):
+    """POST /v1/workspace/{slug}/chat — 非流式 workspace 聊天（实现体：E2-A4 起仅由 AnythingLLMService 委托调用）。
 
     支持：
     - mode: chat（完整历史+LLM）/ query（无历史+LLM）/ automatic（完整历史+LLM+工具）
@@ -607,7 +698,22 @@ async def workspace_chat(slug: str, request: WorkspaceChatRequest, authorization
 
 @router.post("/v1/workspace/{slug}/stream-chat")
 async def workspace_stream_chat(slug: str, request: WorkspaceChatRequest, authorization: Optional[str] = Header(None)):
-    """POST /v1/workspace/{slug}/stream-chat — 流式 workspace 聊天。
+    """POST /v1/workspace/{slug}/stream-chat — 流式 workspace 聊天（薄封装：委托 AnythingLLMService）。
+
+    返回标准 AnythingLLM SSE 格式（与改造前一致）：
+        data: {"id":"<uuid>","type":"textResponseChunk","textResponse":"<chunk>","sources":[],"close":false,"error":null}\\n\\n
+        ...
+        data: {"id":"<uuid>","type":"textResponseChunk","textResponse":"","sources":[],"close":true,"error":null}\\n\\n
+
+    适配层返回的 ``StreamingResponse`` 原样返回，不再用 async generator 二次包装。
+    """
+    from backend.api.services.anythingllm_service import AnythingLLMService
+
+    return await AnythingLLMService().workspace_stream_chat(slug, request.model_dump())
+
+
+async def _impl_workspace_stream_chat(slug: str, request: WorkspaceChatRequest, authorization: Optional[str] = Header(None)):
+    """POST /v1/workspace/{slug}/stream-chat — 流式 workspace 聊天（实现体：E2-A4 起仅由 AnythingLLMService 委托调用）。
 
     返回标准 AnythingLLM SSE 格式：
         data: {"id":"<uuid>","type":"textResponseChunk","textResponse":"<chunk>","sources":[],"close":false,"error":null}\\n\\n
@@ -684,7 +790,14 @@ async def workspace_stream_chat(slug: str, request: WorkspaceChatRequest, author
 
 @router.get("/v1/workspace/{slug}/chats")
 async def workspace_chats(slug: str, authorization: Optional[str] = Header(None)):
-    """GET /v1/workspace/{slug}/chats — 获取聊天历史。"""
+    """GET /v1/workspace/{slug}/chats — 获取聊天历史（薄封装：委托 AnythingLLMService）。"""
+    from backend.api.services.anythingllm_service import AnythingLLMService
+
+    return await AnythingLLMService().workspace_chats(slug)
+
+
+async def _impl_workspace_chats(slug: str, authorization: Optional[str] = Header(None)):
+    """GET /v1/workspace/{slug}/chats — 获取聊天历史（实现体：E2-A4 起仅由 AnythingLLMService 委托调用）。"""
     verify_api_key(authorization)
 
     agent = _find_agent_by_slug(slug)

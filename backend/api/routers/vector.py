@@ -140,6 +140,7 @@ async def list_vectors(
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     memory_type: Optional[str] = Query(None, description="按记忆类型过滤"),
+    agent_id: str = Query("default", description="Agent 作用域"),
 ):
     from backend.dependencies import get_memory_manager
 
@@ -150,7 +151,7 @@ async def list_vectors(
 
         store = mm._vector_store
 
-        collection_info = store.get_collection_info()
+        collection_info = store.get_collection_info(agent_id=agent_id)
         total = collection_info.get("count", 0)
 
         vectors = []
@@ -158,13 +159,17 @@ async def list_vectors(
             vectors = await store.list_vectors(limit=limit, offset=offset, memory_type=memory_type)
         else:
             # MemoryManager 无 read_memories：使用 search_memories 读取记忆列表（limit 已由入参限制）
+            # agent_id 需同时下传记忆层与向量层，避免跨 agent 读数
             memories = mm.search_memories(
-                memory_type=memory_type, limit=min(limit, 500), offset=offset
+                memory_type=memory_type,
+                limit=min(limit, 500),
+                offset=offset,
+                agent_id=agent_id,
             )
             for mem in memories:
-                exists = await store.check_exists(mem["id"])
+                exists = await store.check_exists(mem["id"], agent_id=agent_id)
                 if exists:
-                    vec_data = await store.get_vector_by_id(mem["id"])
+                    vec_data = await store.get_vector_by_id(mem["id"], agent_id=agent_id)
                     if vec_data:
                         vectors.append({
                             "memory_id": mem["id"],
@@ -190,7 +195,10 @@ async def list_vectors(
 
 
 @router.get("/vector/vectors/{memory_id}")
-async def get_vector(memory_id: int):
+async def get_vector(
+    memory_id: int,
+    agent_id: str = Query("default", description="Agent 作用域"),
+):
     from backend.dependencies import get_memory_manager
 
     try:
@@ -199,12 +207,14 @@ async def get_vector(memory_id: int):
             raise HTTPException(status_code=503, detail="向量数据库未启用")
 
         store = mm._vector_store
-        vec_data = await store.get_vector_by_id(memory_id)
+        vec_data = await store.get_vector_by_id(memory_id, agent_id=agent_id)
 
         if not vec_data:
             raise HTTPException(status_code=404, detail=f"向量不存在: {memory_id}")
 
-        memory = mm.read_memory(memory_id)
+        # 记忆补全必须限定 agent 作用域：各 agent 的记忆表 id 独立自增，
+        # 不带 agent_id 会读到 default 表的同号记忆（跨 agent 串号）
+        memory = mm.get_memory(memory_id, agent_id=agent_id)
 
         return {
             "status": "success",
@@ -223,7 +233,10 @@ async def get_vector(memory_id: int):
 
 
 @router.delete("/vector/vectors/{memory_id}")
-async def delete_vector(memory_id: int):
+async def delete_vector(
+    memory_id: int,
+    agent_id: str = Query("default", description="Agent 作用域"),
+):
     from backend.dependencies import get_memory_manager
 
     try:
@@ -232,7 +245,7 @@ async def delete_vector(memory_id: int):
             raise HTTPException(status_code=503, detail="向量数据库未启用")
 
         store = mm._vector_store
-        success = await store.delete_by_memory_id(memory_id)
+        success = await store.delete_by_memory_id(memory_id, agent_id=agent_id)
 
         if not success:
             raise HTTPException(status_code=404, detail=f"向量不存在: {memory_id}")
@@ -309,6 +322,7 @@ async def search_vectors(
     limit: int = Query(10, ge=1, le=100),
     min_score: float = Query(0.5, ge=0.0, le=1.0),
     memory_type: Optional[str] = Query(None, description="按记忆类型过滤"),
+    agent_id: str = Query("default", description="Agent 作用域"),
 ):
     from backend.dependencies import get_memory_manager, get_llm_client
 
@@ -328,13 +342,15 @@ async def search_vectors(
             limit=limit,
             memory_type=memory_type,
             min_score=min_score,
+            agent_id=agent_id,
         )
 
         enriched_results = []
         for result in results:
             memory_id = result.get("memory_id") or result.get("id")
             if memory_id:
-                memory = mm.get_memory(memory_id=memory_id)
+                # 记忆补全同样限定 agent 作用域，避免命中 default 表的同号记忆
+                memory = mm.get_memory(memory_id=memory_id, agent_id=agent_id)
                 result["memory"] = memory
             enriched_results.append(result)
 

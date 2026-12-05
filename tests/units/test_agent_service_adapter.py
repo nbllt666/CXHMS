@@ -6,12 +6,15 @@
     1. 签名一致性：用 ast 解析 ``public/interface_stub/agent_service.pyi`` 与
        ``backend/api/services/agent_service.py``，逐方法比对参数名列表、
        默认值个数、``is_async``，三者必须完全一致。
-    2. 委托行为：monkeypatch ``backend.api.routers.agents`` 的同名函数为
-       ``AsyncMock``，断言适配层以正确参数调用、返回值原样透传；
+    2. 委托行为：monkeypatch ``backend.api.routers.agents`` 的 ``_impl_*`` 实现体为
+       ``AsyncMock``（E2-A4 起适配层不再回调同名 endpoint，避免无限递归），
+       断言适配层以正确参数调用、返回值原样透传；
        ``create_agent`` / ``update_agent`` 额外断言传下去的是对应 Pydantic
        模型实例且字段值正确。
-    3. 异常语义：路由抛出的 ``HTTPException`` 原样上抛，不被转换或吞掉。
-    4. 存储隔离：``AGENTS_CONFIG_PATH`` 重定向到 ``tmp_path``，测试期间不得
+    3. 返回形状归一（E2-A1）：``list_agents`` 把路由 ``{status, agents, total}`` 折叠为
+       契约声明的 ``List[Dict]``；形状不可识别时原样透传。
+    4. 异常语义（E2-A3）：路由 404 → ``AgentNotFoundError``；400/500 原样上抛。
+    5. 存储隔离：``AGENTS_CONFIG_PATH`` 重定向到 ``tmp_path``，测试期间不得
        读写真实 ``data/agents.json``（本测试全程不触发任何持久化）。
 
 约束：本测试只读 ``public/interface_stub/agent_service.pyi``，不修改 public/。
@@ -194,25 +197,48 @@ class TestSignatureParity:
 class TestDelegation:
     """适配层仅做参数规整与透传，行为由路由函数决定。"""
 
-    async def test_list_agents_delegates(
+    async def test_list_agents_normalizes_router_envelope(
         self, service, agents_router, monkeypatch, isolated_agents_storage
     ):
-        expected = {"status": "success", "agents": [], "total": 0}
-        mock = AsyncMock(return_value=expected)
-        monkeypatch.setattr(agents_router, "list_agents", mock)
+        """E2-A1：路由返回 {status, agents, total} 时，契约要求返回内层 agents 列表。"""
+        agents = [{"id": "default"}, {"id": "agent-1"}]
+        mock = AsyncMock(return_value={"status": "success", "agents": agents, "total": 2})
+        monkeypatch.setattr(agents_router, "_impl_list_agents", mock)
 
         result = await service.list_agents()
 
         mock.assert_awaited_once_with()
-        assert result is expected, "返回值应原样透传（同一对象）"
+        assert result == agents, "应折叠为契约声明的 List[Dict]"
+        assert isinstance(result, list)
         assert not isolated_agents_storage.exists(), "委托失败：发生了真实存储读写"
+
+    @pytest.mark.parametrize(
+        "raw_result",
+        [
+            [{"id": "default"}],
+            {"status": "success", "total": 0},
+            {"status": "success", "agents": "not-a-list"},
+        ],
+        ids=["plain-list", "no-agents-key", "agents-not-list"],
+    )
+    async def test_list_agents_keeps_unrecognized_shapes(
+        self, service, agents_router, monkeypatch, isolated_agents_storage, raw_result
+    ):
+        """形状不可识别时原样透传，不臆造空列表（避免把未知形状伪装成「无 Agent」）。"""
+        monkeypatch.setattr(
+            agents_router, "_impl_list_agents", AsyncMock(return_value=raw_result)
+        )
+
+        result = await service.list_agents()
+
+        assert result is raw_result
 
     async def test_get_agent_delegates(
         self, service, agents_router, monkeypatch, isolated_agents_storage
     ):
         expected = {"status": "success", "agent": {"id": "agent-abc"}}
         mock = AsyncMock(return_value=expected)
-        monkeypatch.setattr(agents_router, "get_agent", mock)
+        monkeypatch.setattr(agents_router, "_impl_get_agent", mock)
 
         result = await service.get_agent("agent-abc")
 
@@ -225,7 +251,7 @@ class TestDelegation:
     ):
         expected = {"status": "success", "agent": {"id": "agent-1"}, "message": "ok"}
         mock = AsyncMock(return_value=expected)
-        monkeypatch.setattr(agents_router, "create_agent", mock)
+        monkeypatch.setattr(agents_router, "_impl_create_agent", mock)
 
         request = {
             "name": "测试助手",
@@ -257,7 +283,7 @@ class TestDelegation:
     ):
         expected = {"status": "success", "agent": {"id": "agent-abc"}, "message": "ok"}
         mock = AsyncMock(return_value=expected)
-        monkeypatch.setattr(agents_router, "update_agent", mock)
+        monkeypatch.setattr(agents_router, "_impl_update_agent", mock)
 
         result = await service.update_agent("agent-abc", {"name": "新名字"})
 
@@ -280,7 +306,7 @@ class TestDelegation:
     ):
         expected = {"status": "success", "message": "Agent 'agent-abc' 已删除"}
         mock = AsyncMock(return_value=expected)
-        monkeypatch.setattr(agents_router, "delete_agent", mock)
+        monkeypatch.setattr(agents_router, "_impl_delete_agent", mock)
 
         result = await service.delete_agent("agent-abc")
 
@@ -293,7 +319,7 @@ class TestDelegation:
     ):
         expected = {"status": "success", "agent": {"id": "default"}}
         mock = AsyncMock(return_value=expected)
-        monkeypatch.setattr(agents_router, "get_default_agent", mock)
+        monkeypatch.setattr(agents_router, "_impl_get_default_agent", mock)
 
         result = await service.get_default_agent()
 
@@ -303,24 +329,69 @@ class TestDelegation:
 
 
 # --------------------------------------------------------------------------- #
-# 三、异常语义保持
+# 三、异常语义保持（E2-A3：404 → AgentNotFoundError，400 原样上抛）
 # --------------------------------------------------------------------------- #
 class TestExceptionSemantics:
-    """路由抛出的异常必须原样上抛，不被适配层转换或吞掉。"""
+    """路由 404 按契约映射为 AgentNotFoundError；其余状态码原样上抛。"""
 
-    async def test_http_exception_propagates_unchanged(
-        self, service, agents_router, monkeypatch, isolated_agents_storage
+    @pytest.mark.parametrize(
+        ("method_name", "call"),
+        [
+            ("get_agent", lambda service: service.get_agent("agent-x")),
+            ("update_agent", lambda service: service.update_agent("agent-x", {"name": "n"})),
+            ("delete_agent", lambda service: service.delete_agent("agent-x")),
+        ],
+        ids=["get_agent", "update_agent", "delete_agent"],
+    )
+    async def test_404_maps_to_agent_not_found(
+        self, service, agents_router, monkeypatch, isolated_agents_storage, method_name, call
     ):
+        """路由 404（agent 不存在）→ 契约声明的 AgentNotFoundError，且保留 cause。"""
         from fastapi import HTTPException
 
+        from backend.core.exceptions import AgentNotFoundError
+
         error = HTTPException(status_code=404, detail="Agent 'agent-x' 不存在")
-        monkeypatch.setattr(agents_router, "get_agent", AsyncMock(side_effect=error))
+        monkeypatch.setattr(
+            agents_router, f"_impl_{method_name}", AsyncMock(side_effect=error)
+        )
+
+        with pytest.raises(AgentNotFoundError) as exc_info:
+            await call(service)
+
+        assert exc_info.value.error_code == "AGENT_NOT_FOUND"
+        assert exc_info.value.http_status == 404
+        assert exc_info.value.details["agent_id"] == "agent-x"
+        assert exc_info.value.__cause__ is error, "应保留原始 HTTPException 作为 cause"
+
+    async def test_400_stays_http_exception(
+        self, service, agents_router, monkeypatch, isolated_agents_storage
+    ):
+        """400（校验类，如删除默认 Agent）保持 HTTPException，不得映射为 AgentNotFoundError。"""
+        from fastapi import HTTPException
+
+        error = HTTPException(status_code=400, detail="不能删除默认 Agent")
+        monkeypatch.setattr(agents_router, "_impl_delete_agent", AsyncMock(side_effect=error))
+
+        with pytest.raises(HTTPException) as exc_info:
+            await service.delete_agent("default")
+
+        assert exc_info.value is error, "异常实例应原样上抛（不得重建或包装）"
+        assert exc_info.value.status_code == 400
+
+    async def test_500_stays_http_exception(
+        self, service, agents_router, monkeypatch, isolated_agents_storage
+    ):
+        """500（服务端错误）不得折叠成 AgentNotFoundError。"""
+        from fastapi import HTTPException
+
+        error = HTTPException(status_code=500, detail="内部服务器错误")
+        monkeypatch.setattr(agents_router, "_impl_get_agent", AsyncMock(side_effect=error))
 
         with pytest.raises(HTTPException) as exc_info:
             await service.get_agent("agent-x")
 
-        assert exc_info.value is error, "异常实例应原样上抛（不得重建或包装）"
-        assert exc_info.value.status_code == 404
+        assert exc_info.value.status_code == 500
 
     async def test_runtime_error_from_storage_not_converted(
         self, service, agents_router, monkeypatch, isolated_agents_storage
@@ -328,7 +399,7 @@ class TestExceptionSemantics:
         """agents.json 读取失败时路由抛 RuntimeError（fail-fast），适配层不拦截。"""
         monkeypatch.setattr(
             agents_router,
-            "list_agents",
+            "_impl_list_agents",
             AsyncMock(side_effect=RuntimeError("agents.json 加载失败")),
         )
 
@@ -346,7 +417,7 @@ class TestStorageIsolation:
         self, service, agents_router, monkeypatch, isolated_agents_storage
     ):
         for name in EXPECTED_METHODS:
-            monkeypatch.setattr(agents_router, name, AsyncMock(return_value={}))
+            monkeypatch.setattr(agents_router, f"_impl_{name}", AsyncMock(return_value={}))
 
         await service.list_agents()
         await service.get_agent("agent-abc")

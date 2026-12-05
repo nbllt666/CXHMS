@@ -1,27 +1,26 @@
 import os
 import re
 import threading
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from backend.core.logging_config import get_contextual_logger
 from backend.core.paths import data_path, resolve_data_path
 
+# 与 VectorStoreBase.sync_with_sqlite 使用同一 SyncResult 类型对象（非字符串注解），
+# 保证返回类型注解与冻结签名逐字一致（milvus_lite_store 不被 vector_store 模块级导入，
+# 仅在 create_vector_store 内部函数级导入，无循环风险）；
+# VectorStoreBase 用作文档化的显式契约父类（继承 + 签名逐项对齐）。
+# 注：本地 SyncResult dataclass 已删除，此处 import 同时充当模块级 re-export，
+# 使 ``milvus_lite_store.SyncResult`` 对旧调用方仍可用。
+from .vector_store import SyncResult, VectorStoreBase, list_syncable_agents, sync_agent_scope
+
 logger = get_contextual_logger(__name__)
 
 
-@dataclass
-class SyncResult:
-    total_checked: int = 0
-    synced: int = 0
-    removed: int = 0
-    errors: int = 0
-    skipped: int = 0
-    details: List[str] = None
+class MilvusLiteVectorStore(VectorStoreBase):
+    """Milvus Lite 向量存储实现（继承 VectorStoreBase 冻结契约）"""
 
-
-class MilvusLiteVectorStore:
     COLLECTION_NAME = "memory_vectors"
 
     # 回滚取回查询的字段分级（GN-004 第十四轮 O-1）：
@@ -555,6 +554,16 @@ class MilvusLiteVectorStore:
             result.details.append(f"同步过程错误: {e}")
             logger.error(f"同步过程失败: {e}")
 
+        # 阶段 2：同步其余已注册 agent 的独立作用域（A3-1）。
+        # default 已由阶段 1 覆盖，这里跳过；单个 agent 失败只计 errors 并继续下一个。
+        for agent in list_syncable_agents(sqlite_manager):
+            try:
+                await sync_agent_scope(self, sqlite_manager, agent, result, last_sync_time)
+            except Exception as e:
+                result.errors += 1
+                result.details.append(f"agent {agent} 同步失败: {e}")
+                logger.error(f"agent {agent} 同步失败: {e}")
+
         return result
 
     def get_collection_info(self, agent_id: str = "default") -> Dict:
@@ -603,6 +612,34 @@ class MilvusLiteVectorStore:
             return True
         except Exception as e:
             logger.error(f"清空集合失败: {e}")
+            return False
+
+    def delete_agent_collection(self, agent_id: str) -> bool:
+        """删除指定 agent 的向量集合（agent 生命周期清理）。
+
+        - ``default`` / 空值：历史集合禁删，直接返回 False（保护存量数据）
+        - 其他 agent：drop 其作用域集合，并从实例缓存中移除该集合名
+          （后续同名 agent 再写入时会重新懒创建）
+        - 集合本不存在时 ``drop_collection`` 幂等成功，同样视为删除成功
+
+        Args:
+            agent_id: 待清理的 agent 标识
+
+        Returns:
+            是否实际删除了集合；Milvus Lite 不可用或删除失败时返回 False
+        """
+        if not self._client or not agent_id or agent_id == "default":
+            return False
+
+        collection_name = self._collection_name_for_agent(agent_id)
+        try:
+            self._client.drop_collection(collection_name=collection_name)
+            # 失效缓存：避免下次写入误判「集合已存在」而跳过懒创建
+            self._ensured_collection_names().discard(collection_name)
+            logger.info(f"已删除 agent 集合: {collection_name} (agent_id={agent_id})")
+            return True
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"删除 agent 集合失败 (agent_id={agent_id}): {e}")
             return False
 
     def close(self):

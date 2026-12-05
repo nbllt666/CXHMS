@@ -380,8 +380,32 @@ def build_messages(
 
 @router.post("/chat")
 async def chat(request: ChatRequest):
+    """非流式聊天（薄封装：E2-A4 起委托 ChatService，对外响应体形状不变）。
+
+    调用链固定为 ``HTTP → chat(薄封装) → ChatService.chat → _impl_chat``。
+
+    Args:
+        request: 聊天请求（最新一条消息 + Agent 与多模态参数）
+
+    Returns:
+        dict: ``{status, response, session_id, tokens_used}``
+
+    Raises:
+        HTTPException: 适配层原样上抛的 HTTP 语义错误（如 Agent 不存在 / 500）
     """
-    非流式聊天
+    from backend.api.services.chat_service import ChatService
+
+    return await ChatService().chat(
+        message=request.message,
+        agent_id=request.agent_id,
+        stream=request.stream,
+        images=request.images,
+    )
+
+
+async def _impl_chat(request: ChatRequest):
+    """
+    非流式聊天（实现体：E2-A4 起仅由 ChatService 委托调用）
     前端只发送最新消息，后端根据 Agent 配置构建完整上下文
     每个 Agent 对应一个固定会话
     """
@@ -570,8 +594,37 @@ async def chat(request: ChatRequest):
 
 @router.post("/chat/stream")
 async def stream_chat(request: ChatRequest):
+    """流式聊天（薄封装：E2-A4 起委托 ChatService，SSE 媒体类型与响应头不变）。
+
+    调用链固定为 ``HTTP → stream_chat(薄封装) → ChatService.stream_chat → _impl_stream_chat``。
+    适配层返回 ``AsyncIterator[str]``，这里只做一层 ``StreamingResponse`` 包装，
+    逐块透传、不缓冲。
+
+    Args:
+        request: 聊天请求（最新一条消息 + Agent 与多模态参数）
+
+    Returns:
+        StreamingResponse: ``text/event-stream`` 流式响应，``Cache-Control: no-cache``
     """
-    流式聊天
+    from backend.api.services.chat_service import ChatService
+
+    return StreamingResponse(
+        ChatService().stream_chat(
+            message=request.message,
+            agent_id=request.agent_id,
+            images=request.images,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+async def _impl_stream_chat(request: ChatRequest):
+    """
+    流式聊天（实现体：E2-A4 起仅由 ChatService 委托调用）
     前端只发送最新消息，后端根据 Agent 配置构建完整上下文
     每个 Agent 对应一个固定会话
     """
@@ -817,8 +870,36 @@ class MemoryAgentChatRequest(BaseModel):
 
 @router.post("/memory-agent/chat/stream")
 async def memory_agent_stream_chat(request: MemoryAgentChatRequest):
+    """记忆管理模型流式聊天（薄封装：E2-A4 起委托 ChatService）。
+
+    调用链固定为
+    ``HTTP → memory_agent_stream_chat(薄封装) → ChatService.memory_agent_stream_chat → _impl_memory_agent_stream_chat``。
+
+    Args:
+        request: 记忆管理 Agent 聊天请求
+
+    Returns:
+        StreamingResponse: ``text/event-stream`` 流式响应，``Cache-Control: no-cache``
     """
-    记忆管理模型流式聊天 - 支持上下文持久化
+    from backend.api.services.chat_service import ChatService
+
+    return StreamingResponse(
+        ChatService().memory_agent_stream_chat(
+            message=request.message,
+            agent_id=request.agent_id,
+            images=request.images,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+async def _impl_memory_agent_stream_chat(request: MemoryAgentChatRequest):
+    """
+    记忆管理模型流式聊天（实现体：E2-A4 起仅由 ChatService 委托调用）
     记忆管理Agent只有一个固定会话
     """
     from backend.dependencies import get_context_manager, get_memory_manager, get_model_router
@@ -969,8 +1050,39 @@ class SummaryAgentChatRequest(BaseModel):
 
 @router.post("/summary-agent/chat/stream")
 async def summary_agent_stream_chat(request: SummaryAgentChatRequest):
+    """摘要助手流式聊天（薄封装：E2-A4 起委托 ChatService）。
+
+    调用链固定为
+    ``HTTP → summary_agent_stream_chat(薄封装) → ChatService.summary_agent_stream_chat → _impl_summary_agent_stream_chat``。
+    ``target_session_id`` 是路由层扩展字段（契约方法位置参数之外），经适配层
+    关键字传参保留，用于目标会话的上下文替换。
+
+    Args:
+        request: 摘要助手聊天请求（含可选的待摘要目标会话 ID）
+
+    Returns:
+        StreamingResponse: ``text/event-stream`` 流式响应，``Cache-Control: no-cache``
     """
-    摘要助手流式聊天 - 支持上下文持久化
+    from backend.api.services.chat_service import ChatService
+
+    return StreamingResponse(
+        ChatService().summary_agent_stream_chat(
+            message=request.message,
+            agent_id=request.agent_id,
+            images=request.images,
+            target_session_id=request.target_session_id,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+async def _impl_summary_agent_stream_chat(request: SummaryAgentChatRequest):
+    """
+    摘要助手流式聊天（实现体：E2-A4 起仅由 ChatService 委托调用）
     使用 summary 模型，仅提供 summary 类别工具（save_summary_memory 等）
     摘要助手只有一个固定会话
     """

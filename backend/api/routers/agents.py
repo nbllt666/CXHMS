@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from backend.core.cache import agent_config_cache
+from backend.core.exceptions import AgentNotFoundError
 from backend.core.logging_config import get_contextual_logger
 from backend.core.paths import data_path
 
@@ -220,7 +221,19 @@ def _generate_agent_id() -> str:
     response_description="返回 Agent 列表和总数",
 )
 async def list_agents():
-    """获取所有 Agent
+    """获取所有 Agent（薄封装：委托 AgentService，对外响应体形状不变）
+
+    Returns:
+        dict: 包含 status, agents 列表和 total 总数
+    """
+    from backend.api.services.agent_service import AgentService
+
+    agents = await AgentService().list_agents()
+    return {"status": "success", "agents": agents, "total": len(agents)}
+
+
+async def _impl_list_agents():
+    """获取所有 Agent（实现体：E2-A4 起仅由 AgentService 委托调用）
     
     Returns:
         dict: 包含 status, agents 列表和 total 总数
@@ -240,7 +253,21 @@ async def list_agents():
     response_description="返回创建的 Agent 配置",
 )
 async def create_agent(request: AgentCreateRequest):
-    """创建新 Agent
+    """创建新 Agent（薄封装：委托 AgentService，对外响应体形状不变）
+
+    Args:
+        request: Agent 创建请求，包含名称、描述、系统提示等配置
+
+    Returns:
+        dict: 包含 status、新创建的 agent 配置和 message
+    """
+    from backend.api.services.agent_service import AgentService
+
+    return await AgentService().create_agent(request.dict())
+
+
+async def _impl_create_agent(request: AgentCreateRequest):
+    """创建新 Agent（实现体：E2-A4 起仅由 AgentService 委托调用）
     
     Args:
         request: Agent 创建请求，包含名称、描述、系统提示等配置
@@ -295,7 +322,18 @@ async def create_agent(request: AgentCreateRequest):
     description="获取系统中标记为 is_default 的 Agent 配置。",
 )
 async def get_default_agent():
-    """获取默认 Agent 配置。
+    """获取默认 Agent（薄封装：委托 AgentService，对外响应体形状不变）
+
+    Returns:
+        dict: 包含 status 和 default agent 配置（无默认 Agent 时由服务层抛 404）
+    """
+    from backend.api.services.agent_service import AgentService
+
+    return await AgentService().get_default_agent()
+
+
+async def _impl_get_default_agent():
+    """获取默认 Agent 配置（实现体：E2-A4 起仅由 AgentService 委托调用）。
 
     对齐 public/interface_stub/agent_service.pyi 的 get_default_agent() 契约。
     优先返回 is_default=True 的 Agent；若无则回退到 id="default"；
@@ -325,7 +363,17 @@ async def get_default_agent():
 
 @router.get("/agents/{agent_id}")
 async def get_agent(agent_id: str):
-    """获取单个 Agent"""
+    """获取单个 Agent（薄封装：委托 AgentService，404 语义与响应体不变）"""
+    from backend.api.services.agent_service import AgentService
+
+    try:
+        return await AgentService().get_agent(agent_id)
+    except AgentNotFoundError:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' 不存在")
+
+
+async def _impl_get_agent(agent_id: str):
+    """获取单个 Agent（实现体：E2-A4 起仅由 AgentService 委托调用）"""
     try:
         agents = _load_agents()
         agent = next((a for a in agents if a["id"] == agent_id), None)
@@ -343,7 +391,24 @@ async def get_agent(agent_id: str):
 
 @router.put("/agents/{agent_id}")
 async def update_agent(agent_id: str, request: AgentUpdateRequest):
-    """更新 Agent"""
+    """更新 Agent（薄封装：委托 AgentService，404 语义与响应体不变）"""
+    from backend.api.services.agent_service import AgentService
+
+    try:
+        return await AgentService().update_agent(
+            agent_id, request.dict(exclude_unset=True)
+        )
+    except AgentNotFoundError:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' 不存在")
+
+
+async def _impl_update_agent(agent_id: str, request: AgentUpdateRequest):
+    """更新 Agent（实现体：E2-A4 起仅由 AgentService 委托调用）
+
+    局部更新语义由 ``request.dict(exclude_unset=True)`` 保证——薄封装把
+    已显式设置的键透传，服务层重建 ``AgentUpdateRequest`` 后同样只有这些键
+    处于「已设置」状态。
+    """
     try:
         agents = _load_agents()
         agent_index = next((i for i, a in enumerate(agents) if a["id"] == agent_id), None)
@@ -394,38 +459,55 @@ def _cleanup_agent_graph_db(agent_id: str) -> None:
         logger.warning(f"删除图数据库文件失败 (agent_id={agent_id}): {e}")
 
 
-def _cleanup_agent_weaviate_collection(agent_id: str) -> None:
-    """清理指定助手的 Weaviate per-agent collection。
+def _cleanup_agent_vector_collection(agent_id: str) -> None:
+    """清理指定助手的记忆向量集合（四个向量后端共用的统一入口）。
 
-    通过 memory_manager._vector_store 获取 WeaviateVectorStore 实例，
-    调用 delete_agent_collection(agent_id) 删除 per-agent collection。
-    若向量存储未启用或不是 WeaviateVectorStore，则跳过（幂等）。
+    通过 ``backend.dependencies.get_memory_manager()`` 取得 MemoryManager，
+    再取其持有的向量存储实例（``_vector_store``），调用统一方法
+    ``delete_agent_collection(agent_id)``。
+
+    去重说明（A3-2）：此处原先是 ``_cleanup_agent_weaviate_collection``，
+    其实现就是从 ``memory_manager._vector_store`` 调 ``delete_agent_collection``，
+    只是命名绑定到 Weaviate。Weaviate / Chroma / Milvus Lite / Qdrant 四个后端
+    现已统一提供该方法（``default`` 一律返回 False，禁止删历史集合），
+    因此改为单一统一入口、并移除旧的 Weaviate 专用调用——两者若共存，
+    同一个集合会被删除两次。此改动与旧行为等价（旧路径同样只走 ``_vector_store``），
+    不产生行为回归。
+
+    任一环节异常均只记 warning，不阻断后续清理步骤（与其它 _cleanup_* 一致）。
     """
     try:
-        from backend.dependencies import _resolve_state
+        from backend.dependencies import get_memory_manager
 
-        state = _resolve_state()
-        memory_manager = state.memory_manager
+        memory_manager = get_memory_manager()
         if memory_manager is None:
-            logger.debug(f"memory_manager 未就绪，跳过 Weaviate collection 清理 (agent_id={agent_id})")
+            logger.debug(f"memory_manager 未就绪，跳过向量集合清理 (agent_id={agent_id})")
             return
 
         vector_store = getattr(memory_manager, "_vector_store", None)
         if vector_store is None:
-            logger.debug(f"向量存储未启用，跳过 Weaviate collection 清理 (agent_id={agent_id})")
+            logger.debug(f"向量存储未启用，跳过向量集合清理 (agent_id={agent_id})")
             return
 
-        # 仅 WeaviateVectorStore 支持 per-agent collection
         delete_fn = getattr(vector_store, "delete_agent_collection", None)
-        if delete_fn is None:
+        if not callable(delete_fn):
             logger.debug(
-                f"向量存储 {type(vector_store).__name__} 不支持 per-agent collection，跳过清理 (agent_id={agent_id})"
+                f"向量存储 {type(vector_store).__name__} 不支持 delete_agent_collection，"
+                f"跳过清理 (agent_id={agent_id})"
             )
             return
 
-        delete_fn(agent_id)
+        if delete_fn(agent_id):
+            logger.info(
+                f"已删除 agent 向量集合 (agent_id={agent_id}, 后端={type(vector_store).__name__})"
+            )
+        else:
+            # 返回 False 属正常情况：default 历史集合禁删 / 集合尚未懒创建 / 后端不可用
+            logger.debug(
+                f"向量集合未删除 (agent_id={agent_id}, 后端={type(vector_store).__name__})"
+            )
     except Exception as e:
-        logger.warning(f"清理 Weaviate per-agent collection 失败 (agent_id={agent_id}): {e}")
+        logger.warning(f"清理 agent 向量集合失败 (agent_id={agent_id}): {e}")
 
 
 def _cleanup_agent_memory_tables(agent_id: str) -> None:
@@ -569,16 +651,28 @@ def _cleanup_agent_knowledge(agent_id: str) -> None:
 
 
 def _cleanup_agent_resources(agent_id: str) -> None:
-    """清理指定助手的全部 per-agent 资源（图数据库 + Weaviate collection + 记忆表 + 知识库）。"""
+    """清理指定助手的全部 per-agent 资源（图数据库 + 向量集合 + 记忆表 + 知识库）。"""
     _cleanup_agent_graph_db(agent_id)
-    _cleanup_agent_weaviate_collection(agent_id)
+    # A3-2：向量集合走统一入口（覆盖 Weaviate/Chroma/Milvus Lite/Qdrant），
+    # 原 Weaviate 专用调用已并入此入口，避免同一集合被删两次
+    _cleanup_agent_vector_collection(agent_id)
     _cleanup_agent_memory_tables(agent_id)
     _cleanup_agent_knowledge(agent_id)
 
 
 @router.delete("/agents/{agent_id}")
 async def delete_agent(agent_id: str):
-    """删除 Agent"""
+    """删除 Agent（薄封装：委托 AgentService，404/400 语义与响应体不变）"""
+    from backend.api.services.agent_service import AgentService
+
+    try:
+        return await AgentService().delete_agent(agent_id)
+    except AgentNotFoundError:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' 不存在")
+
+
+async def _impl_delete_agent(agent_id: str):
+    """删除 Agent（实现体：E2-A4 起仅由 AgentService 委托调用）"""
     try:
         agents = _load_agents()
         agent = next((a for a in agents if a["id"] == agent_id), None)
@@ -592,7 +686,7 @@ async def delete_agent(agent_id: str):
         agents = [a for a in agents if a["id"] != agent_id]
         _save_agents(agents)
 
-        # 清理该助手的全部 per-agent 资源（图数据库 + Weaviate collection）
+        # 清理该助手的全部 per-agent 资源（图数据库 + 向量集合 + 记忆表 + 知识库）
         _cleanup_agent_resources(agent_id)
 
         return {"status": "success", "message": f"Agent '{agent_id}' 已删除"}

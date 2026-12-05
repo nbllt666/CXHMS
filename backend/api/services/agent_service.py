@@ -4,23 +4,72 @@
 
 设计约束（对应 E2 裁决 A）：
     - 本层只做「参数规整 + 委托」，不复刻任何业务逻辑；真正的读写仍在
-      ``backend/api/routers/agents.py``（持久化于 ``data/agents.json``）。
+      ``backend/api/routers/agents.py`` 的 ``_impl_*`` 实现体中
+      （持久化于 ``data/agents.json``）。
     - 所有委托目标均**延迟导入**（方法体内 ``from backend.api.routers import agents``），
       避免 ``api → services → api`` 的模块级循环导入。
-    - 异常语义保持：路由抛出的 ``HTTPException`` / ``RuntimeError`` /
-      Pydantic ``ValidationError`` 原样向上抛出，本层不做类型转换，也不兜底吞掉。
-    - 路由返回 dict 时直接透传，不重构返回体（与契约注解的解耦以契约注解为准）。
+    - 委托目标是 ``_impl_*`` 而非同名 endpoint（E2-A4）：endpoint 已改为调用本层，
+      若本层再回调 endpoint 会形成无限递归。
+    - 异常语义按契约收敛（E2-A3）：路由的 ``HTTPException(404)``（``agent_id`` 不存在）
+      映射为契约声明的 ``AgentNotFoundError``；``HTTPException(400)``（校验类，如名称重复、
+      删除默认 Agent）及其它状态码原样上抛，不做类型转换、不兜底吞掉。
+    - 返回形状按契约归一（E2-A1）：``list_agents`` 契约声明 ``List[Dict]``，而路由返回
+      ``{status, agents, total}``；本层取内层 ``agents`` 列表。其它形状（非 dict、
+      dict 无 ``agents``、``agents`` 不是 list）原样透传，不臆造数据。
+    - 其余方法的返回 dict 原样透传，不重构返回体。
 
-委托映射：
-    list_agents       → agents.list_agents()
-    get_agent         → agents.get_agent(agent_id)
-    create_agent      → agents.create_agent(AgentCreateRequest(**request))
-    update_agent      → agents.update_agent(agent_id, AgentUpdateRequest(**request))
-    delete_agent      → agents.delete_agent(agent_id)
-    get_default_agent → agents.get_default_agent()
+委托映射（E2-A4 起委托路由内的 ``_impl_*`` 实现体，避免 endpoint → service →
+endpoint 的无限递归；调用链为 ``HTTP → endpoint(薄封装) → AgentService → _impl_*``）：
+    list_agents       → agents._impl_list_agents()
+    get_agent         → agents._impl_get_agent(agent_id)
+    create_agent      → agents._impl_create_agent(AgentCreateRequest(**request))
+    update_agent      → agents._impl_update_agent(agent_id, AgentUpdateRequest(**request))
+    delete_agent      → agents._impl_delete_agent(agent_id)
+    get_default_agent → agents._impl_get_default_agent()
 """
 
 from typing import Any, Dict, List
+
+from fastapi import HTTPException
+
+from backend.core.exceptions import AgentNotFoundError
+
+
+def _unwrap_agent_list(result: Any) -> Any:
+    """把路由的列表响应归一为契约声明的 ``List[Dict]``（E2-A1）。
+
+    路由 ``agents.list_agents`` 返回 ``{status, agents, total}``，而契约
+    ``agent_service.pyi`` 声明返回 ``List[Dict[str, Any]]``。本函数仅做形状折叠：
+
+    Args:
+        result: 路由 handler 的返回值
+
+    Returns:
+        - dict 且 ``agents`` 为 list → 该 list（契约形状）；
+        - 其它形状（非 dict / 缺 ``agents`` / ``agents`` 非 list）→ 原样返回，
+          不臆造空列表，避免把「形状不认识」伪装成「没有 Agent」。
+    """
+    if isinstance(result, dict):
+        agents = result.get("agents")
+        if isinstance(agents, list):
+            return agents
+    return result
+
+
+def _raise_agent_not_found(exc: HTTPException, agent_id: str) -> None:
+    """把路由的 ``HTTPException(404)`` 转换为契约声明的 ``AgentNotFoundError``。
+
+    Args:
+        exc: 路由抛出的 HTTP 异常
+        agent_id: 契约入参中的 Agent 标识（用于异常 details）
+
+    Raises:
+        AgentNotFoundError: 当且仅当 ``exc.status_code == 404``
+        HTTPException: 其它状态码原样上抛（400 为校验类，500 为服务端错误）
+    """
+    if exc.status_code == 404:
+        raise AgentNotFoundError(agent_id) from exc
+    raise exc
 
 
 class AgentService:
@@ -34,7 +83,8 @@ class AgentService:
         """列出全部 Agent 配置。
 
         Returns:
-            dict: 路由返回的 ``{status, agents, total}`` 原样透传。
+            list: 路由返回体 ``{status, agents, total}`` 中的内层 ``agents`` 列表
+                （契约声明 ``List[Dict[str, Any]]``）；形状不可识别时原样返回路由响应。
 
         Raises:
             HTTPException: 路由内部失败（500）
@@ -42,7 +92,7 @@ class AgentService:
         """
         from backend.api.routers import agents as agents_router
 
-        return await agents_router.list_agents()
+        return _unwrap_agent_list(await agents_router._impl_list_agents())
 
     async def get_agent(self, agent_id: str) -> Dict[str, Any]:
         """获取单个 Agent 配置。
@@ -54,11 +104,15 @@ class AgentService:
             dict: 路由返回的 ``{status, agent}`` 原样透传。
 
         Raises:
-            HTTPException: agent_id 不存在（404）或读取失败（500）
+            AgentNotFoundError: agent_id 不存在（路由 404 映射）
+            HTTPException: 读取失败（500）等其它状态码
         """
         from backend.api.routers import agents as agents_router
 
-        return await agents_router.get_agent(agent_id)
+        try:
+            return await agents_router._impl_get_agent(agent_id)
+        except HTTPException as exc:
+            _raise_agent_not_found(exc, agent_id)
 
     async def create_agent(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """创建 Agent，返回 {status, agent, message}。
@@ -77,7 +131,7 @@ class AgentService:
         from backend.api.routers import agents as agents_router
 
         payload = agents_router.AgentCreateRequest(**request)
-        return await agents_router.create_agent(payload)
+        return await agents_router._impl_create_agent(payload)
 
     async def update_agent(self, agent_id: str, request: Dict[str, Any]) -> Dict[str, Any]:
         """更新 Agent 配置，返回 {status, agent, message}。
@@ -92,13 +146,17 @@ class AgentService:
             dict: 路由返回的 ``{status, agent, message}`` 原样透传。
 
         Raises:
-            HTTPException: agent_id 不存在（404）或持久化失败（500）
+            AgentNotFoundError: agent_id 不存在（路由 404 映射）
+            HTTPException: 字段非法（400）或持久化失败（500）
             ValidationError: request 字段类型非法（Pydantic 校验失败）
         """
         from backend.api.routers import agents as agents_router
 
         payload = agents_router.AgentUpdateRequest(**request)
-        return await agents_router.update_agent(agent_id, payload)
+        try:
+            return await agents_router._impl_update_agent(agent_id, payload)
+        except HTTPException as exc:
+            _raise_agent_not_found(exc, agent_id)
 
     async def delete_agent(self, agent_id: str) -> Dict[str, Any]:
         """删除 Agent。默认 Agent 不可删除。
@@ -110,12 +168,15 @@ class AgentService:
             dict: 路由返回的 ``{status, message}`` 原样透传。
 
         Raises:
-            HTTPException: agent_id 不存在（404）、试图删除默认 Agent（400）
-                或清理/持久化失败（500）
+            AgentNotFoundError: agent_id 不存在（路由 404 映射）
+            HTTPException: 试图删除默认 Agent（400）或清理/持久化失败（500）
         """
         from backend.api.routers import agents as agents_router
 
-        return await agents_router.delete_agent(agent_id)
+        try:
+            return await agents_router._impl_delete_agent(agent_id)
+        except HTTPException as exc:
+            _raise_agent_not_found(exc, agent_id)
 
     async def get_default_agent(self) -> Dict[str, Any]:
         """获取默认 Agent 配置。
@@ -128,4 +189,4 @@ class AgentService:
         """
         from backend.api.routers import agents as agents_router
 
-        return await agents_router.get_default_agent()
+        return await agents_router._impl_get_default_agent()

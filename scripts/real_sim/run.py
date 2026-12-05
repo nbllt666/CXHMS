@@ -67,6 +67,10 @@ LLM_CATEGORIES = ("chat", "chat_stream")
 # 面板指标快照只统计最近窗口的调用，避免上百万次调用时每轮全量排序
 METRICS_WINDOW = 2000
 
+# 日内进度落盘节流：每 N 个对话轮刷新一次 state/metrics。
+# 300 轮/日时一轮要跑几十分钟，只在轮边界落盘会让面板「整天不动」。
+STATE_FLUSH_TURNS = 20
+
 
 # --------------------------------------------------------------------------- #
 # 基础工具
@@ -1117,10 +1121,54 @@ def _drive(
     cycle = int(getattr(control.state, "audit_cycle", 0) or 0) if control else 0
     next_audit = (cycle + 1) * audit_every if audit_every > 0 else 0
     consecutive_failures = 0
-    on_turn = control.poll if control is not None else None
+
+    progress = {
+        "iteration": start_iteration,
+        "day": int(getattr(clock, "elapsed_days", 0)),
+        "turns": total_turns,
+        "pending": 0,
+    }
+    round_turns = {"value": 0}
+
+    def _flush_progress() -> None:
+        """按节流把日内进度写入断点与面板（失败只登记，不打断长跑）。"""
+        if control is None:
+            return
+        try:
+            control.sync(
+                iteration=progress["iteration"],
+                day=progress["day"],
+                turns=progress["turns"],
+                client=client,
+                truth=truth,
+                runtime=runtime,
+                results=results,
+                checkpoint_index=target_index,
+                audit_cycle=cycle,
+            )
+        except Exception as exc:
+            run_errors.append(f"日内进度落盘失败: {type(exc).__name__}: {exc}")
+
+    def on_turn() -> str:
+        """轮内回调：节流落盘 + 控制面轮询（暂停阻塞后继续，停止返回 ``stop``）。"""
+        if control is None:
+            return ""
+        progress["pending"] += 1
+        if progress["pending"] >= STATE_FLUSH_TURNS:
+            progress["pending"] = 0
+            _flush_progress()
+        reason = control.poll()
+        if reason:
+            return reason
+        round_turns["value"] += 1
+        progress["turns"] += 1
+        return ""
 
     for index in range(start_iteration, int(plan.iterations)):
         day = index * stride
+        progress["iteration"] = index
+        progress["day"] = day
+        round_turns["value"] = 0
         if control is not None and control.poll() == "stop":
             return _stop_drive(
                 control,
@@ -1159,7 +1207,9 @@ def _drive(
                 run_errors.append(
                     f"day={day} 段={name} 异常: {type(exc).__name__}: {exc}"
                 )
-        total_turns += day_turns
+        # 有控制面时以轮内回调计数为准（与真实 journey 的 on_turn 一一对应）；
+        # 纯 dry/无控制面时回落到 journey 返回的 chat_turns
+        total_turns += round_turns["value"] if control is not None else day_turns
         if stopped:
             return _stop_drive(
                 control,

@@ -1,7 +1,8 @@
 # 当前交接状态（current-note.md）
 
-> 最后更新：2026-11-29
-> 状态：**A3/F2/G1/G2 已闭合（F2-1 根 AGENTS.md 待授权）**；人类裁决 A/A/补/A 已全部执行：契约 **v1.3.1**（`memory.json`：`type` enum 5 值 + `emotion_score` 取消上限）；记忆写入契约校验已接线（全字段，含 `emotion_score`）；`emotion_score = |polarity| × memory.emotion_intensity_scale`（默认 1.0，可调，不 clamp）；`backend/api/services/` 六个契约适配类落地（E2）；插件广播补启动期主循环绑定。后端（units+simulation+contracts+contract）、前端 **325 passed（22 文件）**、`tsc --noEmit` 通过。GN-004 第 3~7 轮阻断项已逐项处置，第 8 轮**警示放行（无 SOFT_BLOCK）**；合流/提交前须按放行条件复跑全量并复算 5 个哈希。安全类 C1~C5 继续挂起不修。
+> 最后更新：2026-12-05
+> 状态（2026-12-05）：**非安全挂账项全部闭合**：A3-1~A3-4、E2-A1~A3、G2-A1 已清；E2-A4 五组路由（agents / tools / chat / graph / anythingllm）全部收口为 `endpoint → service → _impl_*`；F2-1 根 `AGENTS.md` 已按人类授权同步（契约 v1.3.1 / 8765 未实现 / per-agent 四后端隔离 / 测试口径）。安全类 C1~C5 继续挂起。
+> 此前状态（2026-11-29）：A3/F2/G1/G2 已闭合（F2-1 根 AGENTS.md 待授权）；人类裁决 A/A/补/A 已全部执行：契约 **v1.3.1**（`memory.json`：`type` enum 5 值 + `emotion_score` 取消上限）；记忆写入契约校验已接线（全字段，含 `emotion_score`）；`emotion_score = |polarity| × memory.emotion_intensity_scale`（默认 1.0，可调，不 clamp）；`backend/api/services/` 六个契约适配类落地（E2）；插件广播补启动期主循环绑定。后端（units+simulation+contracts+contract）、前端 **325 passed（22 文件）**、`tsc --noEmit` 通过。GN-004 第 3~7 轮阻断项已逐项处置，第 8 轮**警示放行（无 SOFT_BLOCK）**；合流/提交前须按放行条件复跑全量并复算 5 个哈希。安全类 C1~C5 继续挂起不修。
 > （此前状态：**非安全类 P0 修复批次 1~8 已闭合**：前后端回归 后端 1407 passed / 前端 325 passed / tsc 通过。已修 B1~B9、A1/A2/A4/A5/A6/A7、D1~D3、E1、F1 及相关 P1。详见本文件末尾「修复进度（2026-11-28，非安全类 P0 批次）」；本次新增见末尾「修复进度（2026-11-29）」。）
 > （此前状态：全项目大规模审查已闭合；29 个审查域 + 后端 1093 passed + 前端 325 passed + 全量收集 1300 + GN-004 警示放行（8 项警示已处置）。产出 `.trae/documents/20261128_模块0_全项目大规模审查报告.md`（31 项 P0）。）
 > （此前状态：模块11 独立知识库 Task 0~15 已闭合；GN-004 第 3 轮警示放行；音视频真机正向与项目级 lint 已收口，待人类最终验收。）
@@ -2069,6 +2070,7 @@ spec: `optimize-systematically-and-rewrite-tests` 实施完成，已交付。
 | V-20261129-03 | G1 是否补启动期主循环绑定 | 人类裁决：**补** → `PluginManager.bind_main_loop` + app lifespan 双分支绑定 + 3 用例，G1-1 关闭 | 已闭合 |
 | V-20261129-04 | `emotion_score` 域冲突：契约 `[0,1]` vs `emotion.py` 产出 `[0,2]` | 人类裁决：**改为可调配置项** → `memory.emotion_intensity_scale`（默认 1.0），`emotion_score` 重新纳入校验 | 已闭合 |
 | V-20261129-05 | 是否保留「取消 `emotion_score` 契约上限」（并发工作流依项目负责人指示已删除 `maximum`），以及 clamp / 无上限二选一 | 人类裁决：**方案 A——保留无上限并统一文档** → CHANGELOG 1.3.1 合并登记两项 PATCH，全部载体统一为「`|polarity| × 系数`、不 clamp」 | 已闭合 |
+| V-20261205-01 | 是否授权同步根 `AGENTS.md`（F2-1：v1.3.0 / 8765 / 历史测试口径） | 人类裁决：**授权** → 已按 s0301 同步契约版本、控制服务事实、per-agent 四后端隔离与测试口径 | 已闭合 |
 
 ### 最终结果
 
@@ -2272,5 +2274,51 @@ spec: `optimize-systematically-and-rewrite-tests` 实施完成，已交付。
 - **第 8 轮（第 7 轮处置后）**：**警示放行（CAUTION-PASS）/ 无 `[SOFT_BLOCK]`**，agent id `7011f18f-a185-4f76-8260-5b959d7bdc95`。第 7 轮 2 项阻断点均已闭合；5 个 SHA256 逐位复现；前端 325 / tsc 0 复现；契约-实现-配置-测试-对外文档五方一致。R6/R8 判为警示：全量数字为时点值（审查窗口内并发工作流改 `scripts/real_sim/*`，曾出现 1 项与本批无关的失败，第二次复跑 1813 passed）。
 - **放行条件（须在合流/提交前执行）**：①复跑全量并复算 5 个哈希（不沿用旧数字）；②等 `scripts/real_sim/*` 收敛后终检；③提交时显式包含 `public/schema/CHANGELOG.md` 并在提交信息挂钩 V-20261129-01/05（当前未做任何 git 提交）。
 - **第 8 轮观测项**：O-8-1 全量数字宜落 `test_reports/`；O-8-2「第 8 轮」在 note 内另有 2026-09-26 批次所指，后续用批次号区分；O-8-3 头部仅括注 F2-1，其余残余见正文；O-8-4 试点步骤 7 混用两次口径；O-8-5 V-04 请示行被改写（后续按只追加处理）；O-8-7 `MemoryCreateRequest.type` 仍为自由字符串（走 s0601）；O-8-8 重激活 `(old+abs)/2` 建议补断言用例。
+
+### 修复进度（2026-12-05）：非安全挂账项清理
+
+**做到哪了**：A3-1~A3-4、E2-A1~A3、G2-A1 全部闭合；E2-A4 五组路由（agents / tools / chat / graph / anythingllm）全部收口；F2-1 已按人类授权同步。变更文档 `.trae/documents/20261205_模块1_清理非安全挂账项.md`（status 已完成）。
+
+**为什么**：
+- A3-3 让三后端继承基类，使契约一致性由结构保证（不再只靠测试断言）。
+- A3-2 用基类 `delete_agent_collection` 统一四个后端的 agent 生命周期清理；`default` 一律 False，保护存量集合。
+- A3-1 同步改为「default 阶段 + 已注册 agent 阶段」，单 agent 失败只计 errors 不中断。
+- E2-A1/A2/A3 在适配层做语义归一（列表折叠 / 404→None / 真实边 / 异常映射），**不改契约、不改路由响应**。
+- E2-A4 用「endpoint → service → `_impl_*`」模式切断递归，五组路由全部收口；chat 的 SSE 由端点用 `StreamingResponse` 包装（media_type/headers 与改造前一致），graph 保留 `Depends` 并在端点还原 404/bool/字段形状，anythingllm 两个流式端点原样透传。
+
+**改动清单**：
+| 项 | 文件 |
+|---|---|
+| 异常 | `backend/core/exceptions.py`（+`AgentNotFoundError` / `SessionNotFoundError`） |
+| 向量基类 | `backend/core/memory/vector_store.py`（`delete_agent_collection` + `sync_agent_scope` / `list_syncable_agents`） |
+| 三后端 | `chroma_store.py` / `milvus_lite_store.py` / `weaviate_store.py`（继承基类 + 清理） |
+| 同步 | `manager.py`（`list_registered_agents`）+ 四后端 `sync_with_sqlite` 阶段 2 |
+| 路由 | `routers/agents.py`（清理接线 + 6 端点收口）、`routers/tools.py`（6 端点收口）、`routers/vector.py`（4 端点 `agent_id`）、`routers/memory.py`（`type` Literal） |
+| 适配层 | `services/{agent,graph,chat,tool}_service.py`（语义归一 + 异常映射） |
+| 测试 | 新增 `test_vector_router_agent_scope.py` / `test_vector_sync_agent_scope.py` / `test_agent_resource_cleanup.py` / `test_router_delegates_to_service.py`，扩展 4 份适配层测试与 3 份后端作用域测试 |
+
+**未闭合项**：
+- ~~E2-A4 其余服务~~ → **已闭合**：chat（4，含 3 条 SSE）、graph（12）、anythingllm（12）均完成 `endpoint → service → _impl_*` 收口；SSE 的 media_type/headers 与改造前一致，graph 的 404/bool/字段形状按原样还原。
+- ~~F2-1~~ → **已闭合**：人类授权（V-20261205-01）后同步根 `AGENTS.md`。
+- 安全类 C1~C5（按人类裁决永久挂起）。
+
+**已知风险（非阻断，登记备查）**：chat 的 3 条 SSE 端点在「建流前」抛出的 `HTTPException`（如 agent 不存在 404）现改为在响应体迭代阶段暴露，不再表现为建流前状态码；常规路径（固定 agent_id / 已配置模型）不触发。如需严格保持，可改「端点先预热首块」方案。
+
+**验证证据（2026-12-05，E2-A4 全量收口 + F2-1 后终跑）**：`pytest tests/units tests/simulation tests/contracts tests/contract -q` → **2009 passed / 1 skipped**（83.24s，含 simulation）；`test_interface_stub.py` → **481 passed**；前端 `vitest` → **22 文件 / 325 passed**；`tsc --noEmit` → TSC_OK。
+
+**GN-004 审查（2026-12-05 批次）**：**警示放行（无 `[SOFT_BLOCK]`）**，agent id `c62d60d5-8c89-4c1a-9e3c-7894508c672d`。8 项 rubric 全通过；观察项 O-1~O-6 已就地处置（`read_memory` 不存在导致 500 → 改 `get_memory(agent_id=)`；向量检索/取回的记忆补全补 `agent_id`；`/tools/call` 端点改超集保留内置工具键；注释与 `related_files` 修正；Qdrant `-> bool` 注解）。补修后定向 560 passed。
+
+**接续入口**：非安全挂账已全部闭合。下一批候选（需人类裁决是否启动）：① chat `get_chat_history` 双入口收口；② anythingllm 认证链路（`verify_api_key` 未 await + 适配层丢弃 header，属安全域 C 组挂起范围）；③ chat SSE 双层 `StreamingResponse` 简化与 graph `traverse_*` 冗余补边优化。
+
+### GN-004 审查记录（2026-12-05 第二批：E2-A4 全量 + F2-1）
+
+- **结论：警示放行（CAUTION-PASS）/ 无 `[SOFT_BLOCK]`**，agent id `926c4bf7-5c9a-4bae-bfcc-bff02db0f837`。
+- **已复现**：后端 2009 passed / 1 skipped、契约 481 passed、前端 22/325、tsc OK；`public/` 零改动；五组路由无递归、路由表未变。
+- **须修正项（已处置）**：
+  - O-1 `AGENTS.md` §2.3「该端口无服务监听」被证伪（8765 被 `scripts/real_sim/dashboard` 占用）→ 改为「代码中未实现；端口仅被模拟面板运行时占用」。
+  - O-2 chat 非流式 500 响应体被适配层解包改变 → 适配层仅对契约 `LLMError` 恢复原始异常，其余 `HTTPException` 原样透传（500 body 形态恢复）。
+  - O-3 note 过期措辞（「第一切片」「留专项」「F2-1 需授权」「最后更新 2026-11-29」）→ 全部改为已闭合口径。
+  - O-4 变更文档 `related_files`/改动清单缺 6 个本批文件 → 已补齐（含 `chat/graph/anythingllm` 路由与适配层、`manager.py`、`AGENTS.md`）。
+- **登记备查（未闭合观察项）**：O-5 chat `get_chat_history` 仍双入口（路由直连 + 适配层并存）；O-6 anythingllm 11 端点丢弃 `authorization` 且 `verify_api_key` 从未 await（属安全域 C 组挂起，补 await 前不可启用鉴权）；O-7 chat SSE 双层 `StreamingResponse` 冗余；O-8 graph `traverse_*` 为丢弃 edges 付出 N 次补查边；O-9 工作区有三个长跑进程（real_sim 面板 / uvicorn 8001 / fetch_models），合流前须停进程后复跑。
 
 

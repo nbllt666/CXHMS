@@ -4,7 +4,9 @@
     1. 签名一致性——用 ast 解析 ``public/interface_stub/tool_service.pyi`` 与
        ``backend/api/services/tool_service.py``，断言方法名集合、参数名序列、
        默认值个数、async 属性逐项一致（rules-3 §二 接口契约）；
-    2. 委托透传——monkeypatch 路由/注册表入口为 AsyncMock / MagicMock，
+    2. 委托透传——monkeypatch 路由/注册表入口为 AsyncMock / MagicMock
+       （E2-A4 起适配层委托路由内的 ``_impl_*`` 实现体，而非同名 endpoint，
+       避免 endpoint → service → endpoint 的无限递归），
        断言调用参数规整与返回值透传，不执行任何真实工具、不联网。
 """
 
@@ -142,13 +144,13 @@ def _patch_registry(monkeypatch, registry: SimpleNamespace) -> SimpleNamespace:
 async def test_list_tools_passes_through_router(monkeypatch, service):
     """list_tools: 三参数原样透传，返回值即路由响应。"""
     expected = {"status": "success", "tools": {"demo": {}}, "statistics": {"total_tools": 1}}
-    router = _patch_router(monkeypatch, list_tools=AsyncMock(return_value=expected))
+    router = _patch_router(monkeypatch, _impl_list_tools=AsyncMock(return_value=expected))
 
     result = await service.list_tools(
         enabled_only=False, include_builtin=True, category="native"
     )
 
-    router.list_tools.assert_awaited_once_with(
+    router._impl_list_tools.assert_awaited_once_with(
         enabled_only=False, include_builtin=True, category="native"
     )
     assert result is expected
@@ -157,11 +159,13 @@ async def test_list_tools_passes_through_router(monkeypatch, service):
 async def test_get_tool_stats_passes_through_router(monkeypatch, service):
     """get_tool_stats: 无参数调用，返回值原样透传。"""
     expected = {"status": "success", "statistics": {"total_tools": 3}}
-    router = _patch_router(monkeypatch, get_tool_stats=AsyncMock(return_value=expected))
+    router = _patch_router(
+        monkeypatch, _impl_get_tool_stats=AsyncMock(return_value=expected)
+    )
 
     result = await service.get_tool_stats()
 
-    router.get_tool_stats.assert_awaited_once_with()
+    router._impl_get_tool_stats.assert_awaited_once_with()
     assert result is expected
 
 
@@ -176,13 +180,13 @@ async def test_register_tool_builds_model_and_completes_tool_view(monkeypatch, s
     )
     router = _patch_router(
         monkeypatch,
-        register_tool=AsyncMock(return_value={"status": "success", "message": "注册成功"}),
+        _impl_register_tool=AsyncMock(return_value={"status": "success", "message": "注册成功"}),
     )
     payload = {"name": "demo", "description": "演示工具", "parameters": {"type": "object"}}
 
     result = await service.register_tool(payload)
 
-    sent = router.register_tool.await_args.args[0]
+    sent = router._impl_register_tool.await_args.args[0]
     assert isinstance(sent, ToolRegisterRequest)
     assert sent.name == "demo"
     assert sent.parameters == {"type": "object"}
@@ -200,18 +204,23 @@ async def test_execute_tool_builds_model_and_normalizes_response(monkeypatch, se
 
     router = _patch_router(
         monkeypatch,
-        execute_tool=AsyncMock(
+        _impl_execute_tool=AsyncMock(
             return_value={"success": True, "result": 42, "tool_name": "demo"}
         ),
     )
 
     result = await service.execute_tool("demo", {"value": 21})
 
-    sent = router.execute_tool.await_args.args[0]
+    sent = router._impl_execute_tool.await_args.args[0]
     assert isinstance(sent, ToolCallRequest)
     assert sent.name == "demo"
     assert sent.arguments == {"value": 21}
-    assert result == {"status": "success", "result": 42, "message": "工具 demo 调用成功"}
+    # 契约要求的三个键必须存在；实现体原键（success / tool_name 等）保留为超集
+    assert result["status"] == "success"
+    assert result["result"] == 42
+    assert result["message"] == "工具 demo 调用成功"
+    assert result["success"] is True
+    assert result["tool_name"] == "demo"
 
 
 async def test_update_tool_passes_through_router(monkeypatch, service):
@@ -220,12 +229,12 @@ async def test_update_tool_passes_through_router(monkeypatch, service):
 
     expected = {"status": "success", "tool": {"name": "demo"}, "message": "更新成功"}
     router = _patch_router(
-        monkeypatch, update_tool=AsyncMock(return_value=expected)
+        monkeypatch, _impl_update_tool=AsyncMock(return_value=expected)
     )
 
     result = await service.update_tool("demo", {"enabled": False})
 
-    sent = router.update_tool.await_args.kwargs
+    sent = router._impl_update_tool.await_args.kwargs
     assert sent["name"] == "demo"
     assert isinstance(sent["request"], ToolUpdateRequest)
     assert sent["request"].enabled is False
@@ -235,11 +244,11 @@ async def test_update_tool_passes_through_router(monkeypatch, service):
 async def test_delete_tool_passes_through_router(monkeypatch, service):
     """delete_tool: 名称透传，返回值原样透传。"""
     expected = {"status": "success", "message": "工具 demo 已删除"}
-    router = _patch_router(monkeypatch, delete_tool=AsyncMock(return_value=expected))
+    router = _patch_router(monkeypatch, _impl_delete_tool=AsyncMock(return_value=expected))
 
     result = await service.delete_tool("demo")
 
-    router.delete_tool.assert_awaited_once_with(name="demo")
+    router._impl_delete_tool.assert_awaited_once_with(name="demo")
     assert result is expected
 
 
@@ -248,8 +257,63 @@ async def test_exception_from_delegate_propagates(monkeypatch, service):
     from backend.core.exceptions import ToolError
 
     _patch_router(
-        monkeypatch, delete_tool=AsyncMock(side_effect=ToolError("工具内置不可删除"))
+        monkeypatch,
+        _impl_delete_tool=AsyncMock(side_effect=ToolError("工具内置不可删除")),
     )
 
     with pytest.raises(ToolError):
         await service.delete_tool("builtin_demo")
+
+
+@pytest.mark.parametrize(
+    ("method_name", "call"),
+    [
+        ("execute_tool", lambda service: service.execute_tool("demo", {"v": 1})),
+        ("update_tool", lambda service: service.update_tool("demo", {"enabled": False})),
+        ("delete_tool", lambda service: service.delete_tool("demo")),
+    ],
+    ids=["execute_tool", "update_tool", "delete_tool"],
+)
+@pytest.mark.parametrize("status_code", [400, 404])
+async def test_http_400_404_maps_to_tool_error(
+    monkeypatch, service, method_name, call, status_code
+):
+    """E2-A3：路由 400/404 → 契约声明的 ToolError，并保留原始异常为 cause。"""
+    from fastapi import HTTPException
+
+    from backend.core.exceptions import ToolError
+
+    error = HTTPException(status_code=status_code, detail="工具 demo 不存在")
+    _patch_router(monkeypatch, **{f"_impl_{method_name}": AsyncMock(side_effect=error)})
+
+    with pytest.raises(ToolError) as exc_info:
+        await call(service)
+
+    assert exc_info.value.error_code == "TOOL_ERROR"
+    assert "工具 demo 不存在" in exc_info.value.message
+    assert exc_info.value.__cause__ is error
+
+
+@pytest.mark.parametrize(
+    ("method_name", "call"),
+    [
+        ("execute_tool", lambda service: service.execute_tool("demo", {})),
+        ("update_tool", lambda service: service.update_tool("demo", {"enabled": True})),
+        ("delete_tool", lambda service: service.delete_tool("demo")),
+    ],
+    ids=["execute_tool", "update_tool", "delete_tool"],
+)
+async def test_http_500_stays_http_exception(monkeypatch, service, method_name, call):
+    """500（服务端错误）不得伪装成 ToolError，原样上抛。"""
+    from fastapi import HTTPException
+
+    from backend.core.exceptions import ToolError
+
+    error = HTTPException(status_code=500, detail="内部服务器错误")
+    _patch_router(monkeypatch, **{f"_impl_{method_name}": AsyncMock(side_effect=error)})
+
+    with pytest.raises(HTTPException) as exc_info:
+        await call(service)
+
+    assert exc_info.value is error
+    assert not isinstance(exc_info.value, ToolError)

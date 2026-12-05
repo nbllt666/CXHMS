@@ -585,6 +585,74 @@ def test_abort_reason_counts_agent_llm_calls():
     assert not run_module._abort_reason(config, client, 0, 0.0, extra_llm_calls=1)
 
 
+def test_drive_flushes_progress_within_round(tmp_path, monkeypatch):
+    """轮内节流落盘：每 STATE_FLUSH_TURNS 轮把进度写进 state，面板不再「整天不动」。"""
+    from scripts.real_sim import state as state_module
+    from scripts.real_sim.contracts import RealSimConfig
+
+    monkeypatch.setattr(run_module, "STATE_FLUSH_TURNS", 2)
+
+    store = state_module.StateStore(str(tmp_path / "run"))
+    store.ensure()
+    config = RealSimConfig(days=1, stride=1, audit_every=0, turns_per_day=3)
+    state = run_module._build_run_state(config, store.root)
+    store.save_state(state)
+    snapshots: List[int] = []
+
+    class _Journeys:
+        def _segment(self, client, persona, config, day, truth, **kwargs):
+            callback = kwargs.get("on_turn")
+            if callback is not None:
+                callback()
+                current = store.load_state() or state_module.RunState()
+                snapshots.append(int(current.turns))
+            return {"chat_turns": 1}
+
+        morning = noon = evening = _segment
+
+        def weekly_maintenance(self, *args, **kwargs):
+            return {}
+
+    runtime = SimpleNamespace(
+        clock=SimpleNamespace(ExternalClock=_StepClock),
+        journeys=_Journeys(),
+        metrics=SimpleNamespace(
+            decay_conformance=lambda *args: {},
+            recall_report=lambda *args: {},
+            context_report=lambda *args: {},
+            db_growth=lambda *args: {},
+            latency_summary=lambda records: {"overall": {}, "by_category": {}},
+            error_breakdown=lambda records: {"by_error_kind": {}},
+        ),
+    )
+    results = {
+        "status": "running",
+        "rounds": 0,
+        "checkpoints": [],
+        "audit": {"cycles": [], "files": [], "trend": {}},
+        "audit_degraded": [],
+        "run_errors": [],
+    }
+    control = run_module._RunControl(
+        store, state_module.ControlWatcher(store), state, None, pause_poll_s=0.05
+    )
+    run_module._drive(
+        runtime,
+        config,
+        SimpleNamespace(iterations=1, checkpoints=[]),
+        SimpleNamespace(records=[]),
+        None,
+        SimpleNamespace(data_root=str(tmp_path / "data")),
+        str(tmp_path),
+        results,
+        0.0,
+        control=control,
+    )
+
+    assert snapshots == [0, 1, 1], "第 2 轮应触发一次轮内落盘（写入已完成的 1 轮）"
+    assert state.turns == 3
+
+
 def test_should_keep_sandbox_by_status():
     """非正常完成必须保留沙盒（断点在沙盒内），正常完成仍尊重显式开关。"""
     for status in ("stopped", "aborted_by_budget", "error"):

@@ -9,6 +9,8 @@
        agent 作用域集合上（per-agent collection 隔离的物理保证）。
     4. ``search_similar`` 不得追加 agent_id 属性过滤：per-agent collection 已隔离，
        旧对象缺该属性会被误排除。
+    5. 继承契约：``WeaviateVectorStore`` 必须是 ``VectorStoreBase`` 的子类，
+       且 ``delete_agent_collection("default")`` 必须返回 False（历史集合禁止删除）。
 
 设计原则：
     - 全部使用 ``object.__new__`` + ``unittest.mock`` 伪造，**绝不连接真实 Weaviate**。
@@ -38,6 +40,7 @@ _BASE_METHODS = [
     "sync_with_sqlite",
     "get_collection_info",
     "clear_collection",
+    "delete_agent_collection",
     "close",
 ]
 
@@ -281,3 +284,34 @@ async def test_search_similar_does_not_filter_on_agent_property():
     store._client.collections.get.assert_called_once_with("CXHMSMemory_agent_beta")
     # 无 memory_type / filters 时不得挂任何属性过滤（含 agent_id）
     query.with_filters.assert_not_called()
+
+
+# --------------------------------------------------------------------------- #
+# 5: 继承 VectorStoreBase + delete_agent_collection 的 default 保护
+# --------------------------------------------------------------------------- #
+
+
+def test_weaviate_store_is_subclass_of_vector_store_base():
+    """实现类必须显式继承冻结契约基类（否则契约一致性无法被类型系统兜住）。"""
+    from backend.core.memory.vector_store import VectorStoreBase
+    from backend.core.memory.weaviate_store import WeaviateVectorStore
+
+    assert issubclass(WeaviateVectorStore, VectorStoreBase)
+    assert isinstance(_bare_weaviate(), VectorStoreBase)
+
+
+@pytest.mark.parametrize("agent_id", ["default", "", None])
+def test_delete_agent_collection_refuses_default(agent_id):
+    """``default`` 是历史集合并承载存量数据，清理请求必须被拒绝且不触达删除调用。"""
+    store = _bare_weaviate()
+
+    assert store.delete_agent_collection(agent_id) is False
+    store._client.collections.delete.assert_not_called()
+
+
+def test_delete_agent_collection_removes_per_agent_collection():
+    """对照组：非 default 的 agent 集合应被真正删除（证明 default 保护不是全局失效）。"""
+    store = _bare_weaviate()
+
+    assert store.delete_agent_collection("agent-beta") is True
+    store._client.collections.delete.assert_called_once_with("CXHMSMemory_agent_beta")

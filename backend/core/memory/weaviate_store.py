@@ -12,8 +12,9 @@ from typing import Any, Dict, List, Optional
 from backend.core.logging_config import get_contextual_logger
 
 # 与 VectorStoreBase.sync_with_sqlite 使用同一 SyncResult 类型对象（非字符串注解），
-# 保证返回类型注解与冻结签名逐字一致（weaviate_store 不被 vector_store 模块级导入，无循环风险）。
-from .vector_store import SyncResult
+# 保证返回类型注解与冻结签名逐字一致（weaviate_store 不被 vector_store 模块级导入，无循环风险）；
+# VectorStoreBase 用作文档化的显式契约父类（继承 + 签名逐项对齐）。
+from .vector_store import SyncResult, VectorStoreBase, list_syncable_agents, sync_agent_scope
 
 logger = get_contextual_logger(__name__)
 
@@ -31,8 +32,8 @@ class WeaviateConfig:
     api_key: Optional[str] = None
 
 
-class WeaviateVectorStore:
-    """Weaviate 向量存储实现"""
+class WeaviateVectorStore(VectorStoreBase):
+    """Weaviate 向量存储实现（继承 VectorStoreBase 冻结契约）"""
 
     def __init__(
         self,
@@ -564,6 +565,16 @@ class WeaviateVectorStore:
             result.errors += 1
             result.details.append(f"同步过程错误: {e}")
             logger.error(f"Weaviate 同步过程失败: {e}")
+
+        # 阶段 2：同步其余已注册 agent 的独立作用域（A3-1）。
+        # default 已由阶段 1 覆盖，这里跳过；单个 agent 失败只计 errors 并继续下一个。
+        for agent in list_syncable_agents(sqlite_manager):
+            try:
+                await sync_agent_scope(self, sqlite_manager, agent, result, last_sync_time)
+            except Exception as e:
+                result.errors += 1
+                result.details.append(f"agent {agent} 同步失败: {e}")
+                logger.error(f"agent {agent} 同步失败: {e}")
 
         return result
 

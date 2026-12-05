@@ -1,27 +1,21 @@
 import os
 import re
 import threading
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from backend.core.logging_config import get_contextual_logger
 from backend.core.paths import data_path, resolve_data_path
 
+# SyncResult 复用基类中的定义，保证各后端返回同一类型（契约一致性）。
+# 本模块历史上曾自行定义同名 dataclass，现统一改为 re-export：
+# 外部若仍 `from .chroma_store import SyncResult` 亦可正常工作。
+from .vector_store import SyncResult, VectorStoreBase, list_syncable_agents, sync_agent_scope
+
 logger = get_contextual_logger(__name__)
 
 
-@dataclass
-class SyncResult:
-    total_checked: int = 0
-    synced: int = 0
-    removed: int = 0
-    errors: int = 0
-    skipped: int = 0
-    details: List[str] = None
-
-
-class ChromaVectorStore:
+class ChromaVectorStore(VectorStoreBase):
     """Chroma向量存储实现 - 支持Windows/Linux/macOS"""
 
     COLLECTION_NAME = "memory_vectors"
@@ -422,11 +416,23 @@ class ChromaVectorStore:
                 f"同步完成: checked={result.total_checked}, synced={result.synced}, "
                 f"errors={result.errors}, skipped={result.skipped}"
             )
-            return result
         except Exception as e:
             logger.error(f"同步失败: {e}")
             result.errors += 1
-            return result
+
+        # 阶段 2：同步其余已注册 agent 的独立作用域（A3-1）。
+        # default 已由阶段 1 覆盖，这里跳过；单个 agent 失败只计 errors 并继续下一个。
+        for agent in list_syncable_agents(sqlite_manager):
+            try:
+                await sync_agent_scope(self, sqlite_manager, agent, result, last_sync_time)
+            except Exception as e:
+                result.errors += 1
+                if result.details is None:
+                    result.details = []
+                result.details.append(f"agent {agent} 同步失败: {e}")
+                logger.error(f"agent {agent} 同步失败: {e}")
+
+        return result
 
     def get_collection_info(self, agent_id: str = "default") -> Dict:
         """返回指定 agent 作用域集合的信息（default 即历史集合）。
@@ -494,6 +500,37 @@ class ChromaVectorStore:
             logger.error(f"清空集合失败: {collection_name} 重建失败")
             return False
         logger.info(f"集合已清空: {collection_name}")
+        return True
+
+    def delete_agent_collection(self, agent_id: str) -> bool:
+        """删除指定 agent 的向量集合（agent 生命周期清理）。
+
+        ``default`` 对应历史共享集合，存量数据依赖它读写，故一律拒绝删除。
+        per-agent 集合为懒创建，若该集合尚未创建或删除失败，只记 warning 并返回 False，
+        不影响调用方继续清理其他资源。
+
+        Args:
+            agent_id: 待清理的智能体标识；``"default"`` / ``None`` / 空串不执行删除
+
+        Returns:
+            bool: 是否实际删除了集合
+        """
+        if not self._client or not agent_id or agent_id == "default":
+            return False
+
+        collection_name = self._collection_name_for_agent(agent_id)
+        try:
+            self._client.delete_collection(name=collection_name)
+        except Exception as e:
+            logger.warning(f"删除 agent 集合失败 (agent_id={agent_id}): {e}")
+            return False
+
+        # 集合物理上已消失，缓存中的句柄会悬垂；丢弃后同名 agent 再写入时会重新懒创建
+        cache = getattr(self, "_agent_collections", None)
+        if cache is not None:
+            cache.pop(collection_name, None)
+
+        logger.info(f"已删除 agent 集合: {collection_name} (agent_id={agent_id})")
         return True
 
     def close(self):

@@ -101,6 +101,26 @@ class ShortestPathRequest(BaseModel):
 
 @router.post("/nodes", response_model=GraphNode)
 async def create_node(request: NodeCreateRequest, graph: GraphDatabase = Depends(_get_graph_database)):
+    """创建图节点（薄封装：E2-A4 起委托 GraphService，对外响应体形状不变）。
+
+    Args:
+        request: 节点创建请求（type / properties / text_content / agent_id）
+        graph: 图库依赖（保留 FastAPI 注入；实体实例由服务层按 agent_id 解析）
+
+    Returns:
+        GraphNode: 创建后的节点（JSON 形状与改造前一致）
+    """
+    from backend.api.services.graph_service import GraphService
+
+    return await GraphService().create_node(request.model_dump(), agent_id=request.agent_id)
+
+
+async def _impl_create_node(request: NodeCreateRequest, graph: GraphDatabase = Depends(_get_graph_database)):
+    """创建图节点（实现体：E2-A4 起仅由 GraphService 委托调用）。
+
+    注意：入参 signature 含 ``Depends(_get_graph_database)``，仅为与改造前保持一致的
+    默认值占位；本函数由服务层以显式 ``graph=`` 关键字调用，不走 FastAPI 依赖注入。
+    """
     node_data = NodeCreate(
         type=request.type,
         properties=request.properties,
@@ -123,6 +143,27 @@ async def search_nodes(
 
 @router.get("/nodes/{node_id}", response_model=Optional[GraphNode])
 async def get_node(node_id: str, agent_id: str = Query("default"), graph: GraphDatabase = Depends(_get_graph_database)):
+    """获取节点（薄封装：E2-A4 起委托 GraphService，404 语义不变）。
+
+    Args:
+        node_id: 节点 ID
+        agent_id: 图空间隔离标识
+        graph: 图库依赖（保留 FastAPI 注入）
+
+    Returns:
+        GraphNode: 节点；不存在时以 ``HTTPException(404)`` 表达（服务层把 404 折叠为 None，
+        端点再还原为 404，对外状态码与改造前一致）
+    """
+    from backend.api.services.graph_service import GraphService
+
+    node = await GraphService().get_node(node_id, agent_id=agent_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail="节点不存在")
+    return node
+
+
+async def _impl_get_node(node_id: str, agent_id: str = Query("default"), graph: GraphDatabase = Depends(_get_graph_database)):
+    """获取节点（实现体：E2-A4 起仅由 GraphService 委托调用）。"""
     node = graph.nodes.get(node_id, agent_id=agent_id)
     if not node:
         raise HTTPException(status_code=404, detail="节点不存在")
@@ -131,6 +172,29 @@ async def get_node(node_id: str, agent_id: str = Query("default"), graph: GraphD
 
 @router.put("/nodes/{node_id}", response_model=Optional[GraphNode])
 async def update_node(node_id: str, request: NodeUpdateRequest, agent_id: str = Query("default"), graph: GraphDatabase = Depends(_get_graph_database)):
+    """更新节点（薄封装：E2-A4 起委托 GraphService，404 语义不变）。
+
+    Args:
+        node_id: 节点 ID
+        request: 待更新字段（type / properties / text_content）
+        agent_id: 图空间隔离标识
+        graph: 图库依赖（保留 FastAPI 注入）
+
+    Returns:
+        GraphNode: 更新后的节点；不存在时抛 ``HTTPException(404)``
+    """
+    from backend.api.services.graph_service import GraphService
+
+    node = await GraphService().update_node(
+        node_id, request.model_dump(), agent_id=agent_id
+    )
+    if node is None:
+        raise HTTPException(status_code=404, detail="节点不存在")
+    return node
+
+
+async def _impl_update_node(node_id: str, request: NodeUpdateRequest, agent_id: str = Query("default"), graph: GraphDatabase = Depends(_get_graph_database)):
+    """更新节点（实现体：E2-A4 起仅由 GraphService 委托调用）。"""
     update_data = NodeUpdate(
         type=request.type,
         properties=request.properties,
@@ -144,6 +208,31 @@ async def update_node(node_id: str, request: NodeUpdateRequest, agent_id: str = 
 
 @router.delete("/nodes/{node_id}")
 async def delete_node(node_id: str, cascade: bool = True, agent_id: str = Query("default"), graph: GraphDatabase = Depends(_get_graph_database)):
+    """删除节点（薄封装：E2-A4 起委托 GraphService，成功响应形状不变）。
+
+    服务层按契约返回 ``bool``，此处还原为改造前的 ``{"status": "ok", "message": ...}``。
+    当前实现下删除为幂等操作（不存在也返回 ok），``ok=False`` 仅在服务层明确判定失败时
+    才可能出现，此时以 500 兜底而非伪装成功。
+
+    Args:
+        node_id: 节点 ID
+        cascade: 是否连带删除关联边
+        agent_id: 图空间隔离标识
+        graph: 图库依赖（保留 FastAPI 注入）
+
+    Returns:
+        dict: ``{"status": "ok", "message": "节点 {node_id} 已删除"}``
+    """
+    from backend.api.services.graph_service import GraphService
+
+    ok = await GraphService().delete_node(node_id, cascade=cascade, agent_id=agent_id)
+    if not ok:
+        raise HTTPException(status_code=500, detail="节点删除失败")
+    return {"status": "ok", "message": f"节点 {node_id} 已删除"}
+
+
+async def _impl_delete_node(node_id: str, cascade: bool = True, agent_id: str = Query("default"), graph: GraphDatabase = Depends(_get_graph_database)):
+    """删除节点（实现体：E2-A4 起仅由 GraphService 委托调用）。"""
     graph.nodes.delete(node_id, cascade=cascade, agent_id=agent_id)
     return {"status": "ok", "message": f"节点 {node_id} 已删除"}
 
@@ -184,6 +273,25 @@ async def get_neighbors(
 
 @router.post("/edges", response_model=GraphEdge)
 async def create_edge(request: EdgeCreateRequest, graph: GraphDatabase = Depends(_get_graph_database)):
+    """创建图边（薄封装：E2-A4 起委托 GraphService，400 语义不变）。
+
+    Args:
+        request: 边字段（source_id / target_id / relation_type / properties / text_content）
+        graph: 图库依赖（保留 FastAPI 注入）
+
+    Returns:
+        GraphEdge: 创建后的边（JSON 形状与改造前一致）
+
+    Raises:
+        HTTPException: 端点不存在等校验失败由服务层原样上抛（400）
+    """
+    from backend.api.services.graph_service import GraphService
+
+    return await GraphService().create_edge(request.model_dump(), agent_id=request.agent_id)
+
+
+async def _impl_create_edge(request: EdgeCreateRequest, graph: GraphDatabase = Depends(_get_graph_database)):
+    """创建图边（实现体：E2-A4 起仅由 GraphService 委托调用）。"""
     edge_data = EdgeCreate(
         source_id=request.source_id,
         target_id=request.target_id,
@@ -220,6 +328,26 @@ async def search_edges(
 
 @router.get("/edges/{edge_id}", response_model=Optional[GraphEdge])
 async def get_edge(edge_id: str, agent_id: str = Query("default"), graph: GraphDatabase = Depends(_get_graph_database)):
+    """获取边（薄封装：E2-A4 起委托 GraphService，404 语义不变）。
+
+    Args:
+        edge_id: 边 ID
+        agent_id: 图空间隔离标识
+        graph: 图库依赖（保留 FastAPI 注入）
+
+    Returns:
+        GraphEdge: 边；不存在时抛 ``HTTPException(404)``
+    """
+    from backend.api.services.graph_service import GraphService
+
+    edge = await GraphService().get_edge(edge_id, agent_id=agent_id)
+    if edge is None:
+        raise HTTPException(status_code=404, detail="边不存在")
+    return edge
+
+
+async def _impl_get_edge(edge_id: str, agent_id: str = Query("default"), graph: GraphDatabase = Depends(_get_graph_database)):
+    """获取边（实现体：E2-A4 起仅由 GraphService 委托调用）。"""
     edge = graph.edges.get(edge_id, agent_id=agent_id)
     if not edge:
         raise HTTPException(status_code=404, detail="边不存在")
@@ -228,6 +356,29 @@ async def get_edge(edge_id: str, agent_id: str = Query("default"), graph: GraphD
 
 @router.put("/edges/{edge_id}", response_model=Optional[GraphEdge])
 async def update_edge(edge_id: str, request: EdgeUpdateRequest, agent_id: str = Query("default"), graph: GraphDatabase = Depends(_get_graph_database)):
+    """更新边（薄封装：E2-A4 起委托 GraphService，404 语义不变）。
+
+    Args:
+        edge_id: 边 ID
+        request: 待更新字段（relation_type / properties / text_content）
+        agent_id: 图空间隔离标识
+        graph: 图库依赖（保留 FastAPI 注入）
+
+    Returns:
+        GraphEdge: 更新后的边；不存在时抛 ``HTTPException(404)``
+    """
+    from backend.api.services.graph_service import GraphService
+
+    edge = await GraphService().update_edge(
+        edge_id, request.model_dump(), agent_id=agent_id
+    )
+    if edge is None:
+        raise HTTPException(status_code=404, detail="边不存在")
+    return edge
+
+
+async def _impl_update_edge(edge_id: str, request: EdgeUpdateRequest, agent_id: str = Query("default"), graph: GraphDatabase = Depends(_get_graph_database)):
+    """更新边（实现体：E2-A4 起仅由 GraphService 委托调用）。"""
     update_data = EdgeUpdate(
         relation_type=request.relation_type,
         properties=request.properties,
@@ -241,12 +392,60 @@ async def update_edge(edge_id: str, request: EdgeUpdateRequest, agent_id: str = 
 
 @router.delete("/edges/{edge_id}")
 async def delete_edge(edge_id: str, agent_id: str = Query("default"), graph: GraphDatabase = Depends(_get_graph_database)):
+    """删除边（薄封装：E2-A4 起委托 GraphService，成功响应形状不变）。
+
+    服务层按契约返回 ``bool``，此处还原为改造前的 ``{"status": "ok", "message": ...}``。
+
+    Args:
+        edge_id: 边 ID
+        agent_id: 图空间隔离标识
+        graph: 图库依赖（保留 FastAPI 注入）
+
+    Returns:
+        dict: ``{"status": "ok", "message": "边 {edge_id} 已删除"}``
+    """
+    from backend.api.services.graph_service import GraphService
+
+    ok = await GraphService().delete_edge(edge_id, agent_id=agent_id)
+    if not ok:
+        raise HTTPException(status_code=500, detail="边删除失败")
+    return {"status": "ok", "message": f"边 {edge_id} 已删除"}
+
+
+async def _impl_delete_edge(edge_id: str, agent_id: str = Query("default"), graph: GraphDatabase = Depends(_get_graph_database)):
+    """删除边（实现体：E2-A4 起仅由 GraphService 委托调用）。"""
     graph.edges.delete(edge_id, agent_id=agent_id)
     return {"status": "ok", "message": f"边 {edge_id} 已删除"}
 
 
 @router.post("/traverse/bfs")
 async def traverse_bfs(request: TraversalBFSRequest, graph: GraphDatabase = Depends(_get_graph_database)):
+    """广度优先遍历（薄封装：E2-A4 起委托 GraphService）。
+
+    服务层按契约返回 ``{nodes, edges, visited_count}``；本端点只取节点，
+    还原为改造前的 ``{"start_id": ..., "nodes": [...]}`` 形状（不额外暴露 edges/visited_count）。
+
+    Args:
+        request: 遍历请求（start_id / max_depth / node_type_filter / agent_id）
+        graph: 图库依赖（保留 FastAPI 注入）
+
+    Returns:
+        dict: ``{"start_id": str, "nodes": [节点 dict, ...]}``
+    """
+    from backend.api.services.graph_service import GraphService
+
+    result = await GraphService().traverse_bfs(
+        start_id=request.start_id,
+        max_depth=request.max_depth,
+        node_type_filter=request.node_type_filter,
+        agent_id=request.agent_id,
+    )
+    nodes = result.get("nodes", []) if isinstance(result, dict) else (result or [])
+    return {"start_id": request.start_id, "nodes": list(nodes)}
+
+
+async def _impl_traverse_bfs(request: TraversalBFSRequest, graph: GraphDatabase = Depends(_get_graph_database)):
+    """广度优先遍历（实现体：E2-A4 起仅由 GraphService 委托调用）。"""
     nodes = graph.traversal.bfs_traverse(
         start_id=request.start_id,
         max_depth=request.max_depth,
@@ -258,6 +457,31 @@ async def traverse_bfs(request: TraversalBFSRequest, graph: GraphDatabase = Depe
 
 @router.post("/traverse/dfs")
 async def traverse_dfs(request: TraversalDFSRequest, graph: GraphDatabase = Depends(_get_graph_database)):
+    """深度优先遍历（薄封装：E2-A4 起委托 GraphService）。
+
+    与服务层契约形状同构：只取 ``nodes`` 还原改造前 ``{start_id, nodes}`` 响应。
+
+    Args:
+        request: 遍历请求（start_id / max_depth / node_type_filter / agent_id）
+        graph: 图库依赖（保留 FastAPI 注入）
+
+    Returns:
+        dict: ``{"start_id": str, "nodes": [节点 dict, ...]}``
+    """
+    from backend.api.services.graph_service import GraphService
+
+    result = await GraphService().traverse_dfs(
+        start_id=request.start_id,
+        max_depth=request.max_depth,
+        node_type_filter=request.node_type_filter,
+        agent_id=request.agent_id,
+    )
+    nodes = result.get("nodes", []) if isinstance(result, dict) else (result or [])
+    return {"start_id": request.start_id, "nodes": list(nodes)}
+
+
+async def _impl_traverse_dfs(request: TraversalDFSRequest, graph: GraphDatabase = Depends(_get_graph_database)):
+    """深度优先遍历（实现体：E2-A4 起仅由 GraphService 委托调用）。"""
     nodes = graph.traversal.dfs_traverse(
         start_id=request.start_id,
         max_depth=request.max_depth,
@@ -275,6 +499,36 @@ async def shortest_path(
     max_length: int = Query(default=10, ge=1, le=50),
     agent_id: str = Query("default"),
 ):
+    """最短路径查询（薄封装：E2-A4 起委托 GraphService，404 语义不变）。
+
+    Args:
+        start_id: 起点节点 ID
+        end_id: 终点节点 ID
+        graph: 图库依赖（保留 FastAPI 注入）
+        max_length: 最大路径长度
+        agent_id: 图空间隔离标识
+
+    Returns:
+        dict: ``{start_id, end_id, path, length, edges}``；不可达时抛 ``HTTPException(404)``
+    """
+    from backend.api.services.graph_service import GraphService
+
+    path = await GraphService().shortest_path(
+        start_id, end_id, max_length=max_length, agent_id=agent_id
+    )
+    if path is None:
+        raise HTTPException(status_code=404, detail="路径不存在")
+    return path
+
+
+async def _impl_shortest_path(
+    start_id: str,
+    end_id: str,
+    graph: GraphDatabase = Depends(_get_graph_database),
+    max_length: int = Query(default=10, ge=1, le=50),
+    agent_id: str = Query("default"),
+):
+    """最短路径查询（实现体：E2-A4 起仅由 GraphService 委托调用）。"""
     path = graph.traversal.shortest_path(start_id, end_id, max_length, agent_id=agent_id)
     if not path:
         raise HTTPException(status_code=404, detail="路径不存在")
@@ -289,6 +543,37 @@ async def shortest_path(
 
 @router.post("/semantic/search")
 async def semantic_search(request: SemanticSearchRequest, graph: GraphDatabase = Depends(_get_graph_database)):
+    """图节点语义搜索（薄封装：E2-A4 起委托 GraphService）。
+
+    服务层按契约返回 ``[{node, score}]``；本端点把每条结果的 ``node`` 展开，
+    还原为改造前的 ``{"query": ..., "results": [{node_id, node_type, text_content, score}]}``。
+
+    Args:
+        request: 搜索请求（query / node_type / limit / agent_id）
+        graph: 图库依赖（保留 FastAPI 注入）
+
+    Returns:
+        dict: ``{"query": str, "results": [原始条目 dict, ...]}``
+    """
+    from backend.api.services.graph_service import GraphService
+
+    items = await GraphService().semantic_search(
+        query=request.query,
+        node_type=request.node_type,
+        limit=request.limit,
+        agent_id=request.agent_id,
+    )
+    return {
+        "query": request.query,
+        "results": [
+            item.get("node", item) if isinstance(item, dict) else item
+            for item in (items or [])
+        ],
+    }
+
+
+async def _impl_semantic_search(request: SemanticSearchRequest, graph: GraphDatabase = Depends(_get_graph_database)):
+    """图节点语义搜索（实现体：E2-A4 起仅由 GraphService 委托调用）。"""
     results = graph.semantic.search(
         query=request.query,
         node_type=request.node_type,

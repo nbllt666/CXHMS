@@ -353,6 +353,33 @@ class MemoryManager:
         finally:
             conn.close()
 
+    def list_registered_agents(self) -> List[str]:
+        """列出所有已注册 agent 的标识（只读方法）
+
+        数据来源为 ``agent_memory_tables`` 映射表（agent_id → 记忆表名）。``"default"``
+        恒排在返回列表首位：默认记忆表不一定写入该映射表，故显式补齐，保证调用方
+        （各向量后端的 ``sync_with_sqlite`` 阶段 1）有稳定口径。表不存在或查询失败时
+        返回 ``["default"]``，使调用方可安全退化为「仅同步默认作用域」。
+
+        Returns:
+            agent 标识列表（首项为 ``"default"``）；查询异常时仅返回 ``["default"]``
+        """
+        registered: List[str] = []
+        try:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT agent_id FROM agent_memory_tables")
+            registered = [row[0] for row in cursor.fetchall() if row and row[0]]
+        except Exception as e:
+            logger.warning(f"读取已注册Agent列表失败，退化为仅 default: {e}")
+            return ["default"]
+
+        ordered: List[str] = ["default"]
+        for agent_id in registered:
+            if agent_id and agent_id not in ordered:
+                ordered.append(agent_id)
+        return ordered
+
     def _init_advanced_components(self):
         """初始化高级组件（归档器、去重引擎）"""
         try:

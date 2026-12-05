@@ -18,6 +18,146 @@ class SyncResult:
     details: List[str] = None
 
 
+def list_syncable_agents(sqlite_manager) -> List[str]:
+    """列出需要做「非 default 作用域」同步的 agent 标识
+
+    取数来源为 ``sqlite_manager.list_registered_agents()``（A3-1）。旧版 manager 或
+    测试替身可能没有该方法，此时返回空列表——调用方只跑 default 阶段，不报错。
+
+    Args:
+        sqlite_manager: SQLite 管理器实例，可能不具备 ``list_registered_agents``
+
+    Returns:
+        去重后的 agent 标识列表，已剔除 ``"default"`` 与空值；异常时返回空列表
+    """
+    lister = getattr(sqlite_manager, "list_registered_agents", None)
+    if not callable(lister):
+        return []
+
+    try:
+        raw_agents = lister()
+    except Exception as e:
+        logger.warning(f"获取已注册 agent 列表失败，跳过 agent 作用域同步: {e}")
+        return []
+
+    if not isinstance(raw_agents, (list, tuple, set)):
+        try:
+            raw_agents = list(raw_agents)
+        except TypeError:
+            # 不可迭代（如测试替身的 MagicMock 未配置返回值）→ 视为无 agent 需同步
+            return []
+
+    syncable: List[str] = []
+    for agent_id in raw_agents:
+        if not isinstance(agent_id, str) or not agent_id or agent_id == "default":
+            continue
+        if agent_id not in syncable:
+            syncable.append(agent_id)
+    return syncable
+
+
+async def sync_agent_scope(
+    store,
+    sqlite_manager,
+    agent_id: str,
+    result: SyncResult,
+    last_sync_time: str = None,
+) -> None:
+    """同步单个非 default agent 作用域的记忆向量（供各后端 ``sync_with_sqlite`` 复用）
+
+    只做「读该 agent 的记忆 → 比对已有向量 → 写入」，全程通过 ``store`` 的公开方法
+    （``get_vector_by_id`` / ``add_memory_vector`` / ``update_memory_vector``）操作，
+    不访问任何后端私有属性，因此四个向量后端可共用同一实现。
+
+    计数口径与各后端 default 阶段保持一致：
+    - ``total_checked``：纳入本次比对的记忆条数（增量模式下为按 ``updated_at`` 过滤后）
+    - ``synced``：实际写入成功的条数（新建或内容变更后重写）
+    - ``skipped``：未尝试写入（缺少 embedding 模型）的条数
+    - ``errors``：尝试写入但失败（含空向量防御返回 False）的条数
+
+    Args:
+        store: 向量存储实例
+        sqlite_manager: SQLite 管理器，需支持 ``search_memories(agent_id=...)``
+        agent_id: 目标 agent 标识，调用方须保证不是 ``"default"``
+        result: 累计计数的同步结果对象，本函数原地累加，``details`` 为 None 时自动初始化
+        last_sync_time: 增量同步基准时间（ISO 字符串），None 表示全量
+
+    Raises:
+        Exception: 读取记忆或读写向量时抛出的异常不在此吞掉，由调用方捕获并计入 errors
+    """
+    if result.details is None:
+        result.details = []
+
+    memories = sqlite_manager.search_memories(
+        memory_type=None, limit=10000, include_deleted=False, agent_id=agent_id
+    )
+
+    if last_sync_time:
+        memories = [
+            m for m in memories if m.get("updated_at") and m.get("updated_at") > last_sync_time
+        ]
+
+    result.total_checked += len(memories)
+
+    embedding_model = getattr(store, "embedding_model", None)
+    update_fn = getattr(store, "update_memory_vector", None)
+
+    for memory in memories:
+        memory_id = memory.get("id")
+        content = memory.get("content") or ""
+        if not content:
+            continue
+
+        existing = await store.get_vector_by_id(memory_id, agent_id=agent_id)
+        if existing is not None and existing.get("content") == content:
+            # 已存在且内容一致，无需写入
+            continue
+
+        if not embedding_model:
+            # 依赖缺失：未尝试写入，计 skipped（区别于写入失败的 errors）
+            result.skipped += 1
+            continue
+
+        embedding = await embedding_model.get_embedding(content)
+
+        if existing is None:
+            success = await store.add_memory_vector(
+                memory_id=memory_id,
+                content=content,
+                embedding=embedding,
+                metadata=memory,
+                agent_id=agent_id,
+            )
+            action = "创建"
+        else:
+            # 优先走后端自带的更新方法（如 Weaviate 有独立 update_memory_vector），
+            # 未提供时退回 add_memory_vector（各后端内部已是幂等「先删后插」）
+            if callable(update_fn):
+                success = await update_fn(
+                    memory_id=memory_id,
+                    content=content,
+                    embedding=embedding,
+                    metadata=memory,
+                    agent_id=agent_id,
+                )
+            else:
+                success = await store.add_memory_vector(
+                    memory_id=memory_id,
+                    content=content,
+                    embedding=embedding,
+                    metadata=memory,
+                    agent_id=agent_id,
+                )
+            action = "更新"
+
+        if success:
+            result.synced += 1
+            result.details.append(f"{action}: {memory_id} (agent={agent_id})")
+        else:
+            # 未写入（空向量防御等返回 False）：如实计 errors，不虚报 synced
+            result.errors += 1
+
+
 class VectorStoreBase:
     """向量存储基类
 
@@ -95,6 +235,19 @@ class VectorStoreBase:
 
     def clear_collection(self, agent_id: str = "default") -> bool:
         """清空集合（限定 agent 作用域）"""
+        raise NotImplementedError
+
+    def delete_agent_collection(self, agent_id: str) -> bool:
+        """删除某个 agent 的向量集合（agent 生命周期清理）
+
+        ``default`` 为历史集合，禁止删除，实现方须返回 False。
+
+        Args:
+            agent_id: 待清理的 agent 标识
+
+        Returns:
+            是否实际删除了集合
+        """
         raise NotImplementedError
 
     def close(self):
@@ -233,7 +386,7 @@ class QdrantVectorStore(VectorStoreBase):
         embedding: List[float],
         metadata: Dict = None,
         agent_id: str = "default",
-    ):
+    ) -> bool:
         if not self._client:
             return False
         if not embedding:
@@ -452,6 +605,16 @@ class QdrantVectorStore(VectorStoreBase):
             result.details.append(f"同步过程错误: {e}")
             logger.error(f"同步过程失败: {e}")
 
+        # 阶段 2：同步其余已注册 agent 的独立作用域（A3-1）。
+        # default 已由阶段 1 覆盖，这里跳过；单个 agent 失败只计 errors 并继续下一个。
+        for agent in list_syncable_agents(sqlite_manager):
+            try:
+                await sync_agent_scope(self, sqlite_manager, agent, result, last_sync_time)
+            except Exception as e:
+                result.errors += 1
+                result.details.append(f"agent {agent} 同步失败: {e}")
+                logger.error(f"agent {agent} 同步失败: {e}")
+
         return result
 
     def get_collection_info(self, agent_id: str = "default") -> Dict:
@@ -484,6 +647,22 @@ class QdrantVectorStore(VectorStoreBase):
             return True
         except Exception as e:
             logger.error(f"清空集合失败: {e}")
+            return False
+
+    def delete_agent_collection(self, agent_id: str) -> bool:
+        """删除指定 agent 的 Qdrant 集合（default 历史集合不删）"""
+        if not self._client or not agent_id or agent_id == "default":
+            return False
+
+        collection_name = self._collection_name_for_agent(agent_id)
+        try:
+            self._client.delete_collection(collection_name=collection_name)
+            # 失效缓存：后续同名 agent 再写入时会重新懒创建
+            getattr(self, "_known_collections", set()).discard(collection_name)
+            logger.info(f"已删除 agent 集合: {collection_name} (agent_id={agent_id})")
+            return True
+        except Exception as e:
+            logger.warning(f"删除 agent 集合失败 (agent_id={agent_id}): {e}")
             return False
 
     def close(self):

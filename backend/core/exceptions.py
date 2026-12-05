@@ -94,6 +94,27 @@ class ToolError(CXHMSException):
         super().__init__(message, "TOOL_ERROR", 500, details)
 
 
+class AgentNotFoundError(CXHMSException):
+    """Agent 不存在异常"""
+
+    def __init__(self, agent_id):
+        super().__init__(
+            f"Agent not found: {agent_id}", "AGENT_NOT_FOUND", 404, {"agent_id": str(agent_id)}
+        )
+
+
+class SessionNotFoundError(CXHMSException):
+    """会话不存在异常"""
+
+    def __init__(self, session_id):
+        super().__init__(
+            f"Session not found: {session_id}",
+            "SESSION_NOT_FOUND",
+            404,
+            {"session_id": str(session_id)},
+        )
+
+
 class MCPError(CXHMSException):
     """MCP协议异常"""
 

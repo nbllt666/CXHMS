@@ -20,20 +20,24 @@
   ``ValidationError`` 原样穿透，本层不做类型转换、不兜底吞掉。
 - 本层不新增 HTTP 调用、不引入新依赖、不读取 API Key、不联网。
 
-委托映射
---------
-    verify_api_key        → anythingllm.verify_api_key(authorization)
-    auth                  → anythingllm.auth(authorization=None)
-    list_models           → anythingllm.list_models(authorization=None)
-    chat_completions      → anythingllm.chat_completions(OpenAIChatRequest(**request), authorization=None)
-    list_workspaces       → anythingllm.list_workspaces(authorization=None)
-    create_workspace      → anythingllm.create_workspace(WorkspaceCreateRequest(**request), authorization=None)
-    get_workspace         → anythingllm.get_workspace(slug, authorization=None)
-    update_workspace      → anythingllm.update_workspace(slug, WorkspaceUpdateRequest(**request), authorization=None)
-    delete_workspace      → anythingllm.delete_workspace(slug, authorization=None)
-    workspace_chat        → anythingllm.workspace_chat(slug, WorkspaceChatRequest(**request), authorization=None)
-    workspace_stream_chat → anythingllm.workspace_stream_chat(slug, WorkspaceChatRequest(**request), authorization=None)
-    workspace_chats       → anythingllm.workspace_chats(slug, authorization=None)
+委托映射（E2-A4 起委托目标为路由模块的 ``_impl_*`` 实现体，而非同名 endpoint）
+---------------------------------------------------------------------------------
+    verify_api_key        → anythingllm._impl_verify_api_key(authorization)
+    auth                  → anythingllm._impl_auth(authorization=None)
+    list_models           → anythingllm._impl_list_models(authorization=None)
+    chat_completions      → anythingllm._impl_chat_completions(OpenAIChatRequest(**request), authorization=None)
+    list_workspaces       → anythingllm._impl_list_workspaces(authorization=None)
+    create_workspace      → anythingllm._impl_create_workspace(WorkspaceCreateRequest(**request), authorization=None)
+    get_workspace         → anythingllm._impl_get_workspace(slug, authorization=None)
+    update_workspace      → anythingllm._impl_update_workspace(slug, WorkspaceUpdateRequest(**request), authorization=None)
+    delete_workspace      → anythingllm._impl_delete_workspace(slug, authorization=None)
+    workspace_chat        → anythingllm._impl_workspace_chat(slug, WorkspaceChatRequest(**request), authorization=None)
+    workspace_stream_chat → anythingllm._impl_workspace_stream_chat(slug, WorkspaceChatRequest(**request), authorization=None)
+    workspace_chats       → anythingllm._impl_workspace_chats(slug, authorization=None)
+
+路由侧同名 endpoint 已是「薄封装 → 本适配层」，因此本层若再委托 endpoint 会形成
+endpoint → service → endpoint 的无限递归；委托 ``_impl_*``（未经装饰器的实现体）
+可切断该环，同时保持原有 403/400/404/500 与 SSE 行为不变。
 
 authorization 处理说明
 ----------------------
@@ -75,7 +79,7 @@ class AnythingLLMService:
         """
         from backend.api.routers import anythingllm as anythingllm_router
 
-        return await anythingllm_router.verify_api_key(authorization)
+        return await anythingllm_router._impl_verify_api_key(authorization)
 
     async def auth(self) -> Dict[str, Any]:
         """GET /v1/auth — 验证 API token。
@@ -88,7 +92,7 @@ class AnythingLLMService:
         """
         from backend.api.routers import anythingllm as anythingllm_router
 
-        return await anythingllm_router.auth(authorization=None)
+        return await anythingllm_router._impl_auth(authorization=None)
 
     async def list_models(self) -> Dict[str, Any]:
         """GET /v1/openai/models — 列出可用模型。
@@ -99,7 +103,7 @@ class AnythingLLMService:
         """
         from backend.api.routers import anythingllm as anythingllm_router
 
-        return await anythingllm_router.list_models(authorization=None)
+        return await anythingllm_router._impl_list_models(authorization=None)
 
     async def chat_completions(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """POST /v1/openai/chat/completions — OpenAI 兼容聊天补全。
@@ -120,7 +124,7 @@ class AnythingLLMService:
         from backend.api.routers import anythingllm as anythingllm_router
 
         payload = anythingllm_router.OpenAIChatRequest(**request)
-        return await anythingllm_router.chat_completions(payload, authorization=None)
+        return await anythingllm_router._impl_chat_completions(payload, authorization=None)
 
     async def list_workspaces(self) -> Dict[str, Any]:
         """GET /v1/workspaces — 列出所有 workspace。
@@ -130,7 +134,7 @@ class AnythingLLMService:
         """
         from backend.api.routers import anythingllm as anythingllm_router
 
-        return await anythingllm_router.list_workspaces(authorization=None)
+        return await anythingllm_router._impl_list_workspaces(authorization=None)
 
     async def create_workspace(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """POST /v1/workspace/new — 创建 workspace。
@@ -148,7 +152,7 @@ class AnythingLLMService:
         from backend.api.routers import anythingllm as anythingllm_router
 
         payload = anythingllm_router.WorkspaceCreateRequest(**request)
-        return await anythingllm_router.create_workspace(payload, authorization=None)
+        return await anythingllm_router._impl_create_workspace(payload, authorization=None)
 
     async def get_workspace(self, slug: str) -> Dict[str, Any]:
         """GET /v1/workspace/{slug} — 获取 workspace 详情。
@@ -164,7 +168,7 @@ class AnythingLLMService:
         """
         from backend.api.routers import anythingllm as anythingllm_router
 
-        return await anythingllm_router.get_workspace(slug, authorization=None)
+        return await anythingllm_router._impl_get_workspace(slug, authorization=None)
 
     async def update_workspace(self, slug: str, request: Dict[str, Any]) -> Dict[str, Any]:
         """POST /v1/workspace/{slug}/update — 更新 workspace 设置。
@@ -182,7 +186,7 @@ class AnythingLLMService:
         from backend.api.routers import anythingllm as anythingllm_router
 
         payload = anythingllm_router.WorkspaceUpdateRequest(**request)
-        return await anythingllm_router.update_workspace(slug, payload, authorization=None)
+        return await anythingllm_router._impl_update_workspace(slug, payload, authorization=None)
 
     async def delete_workspace(self, slug: str) -> Dict[str, Any]:
         """DELETE /v1/workspace/{slug} — 删除 workspace。
@@ -199,7 +203,7 @@ class AnythingLLMService:
         """
         from backend.api.routers import anythingllm as anythingllm_router
 
-        return await anythingllm_router.delete_workspace(slug, authorization=None)
+        return await anythingllm_router._impl_delete_workspace(slug, authorization=None)
 
     async def workspace_chat(self, slug: str, request: Dict[str, Any]) -> Dict[str, Any]:
         """POST /v1/workspace/{slug}/chat — 非流式 workspace 聊天。
@@ -218,7 +222,7 @@ class AnythingLLMService:
         from backend.api.routers import anythingllm as anythingllm_router
 
         payload = anythingllm_router.WorkspaceChatRequest(**request)
-        return await anythingllm_router.workspace_chat(slug, payload, authorization=None)
+        return await anythingllm_router._impl_workspace_chat(slug, payload, authorization=None)
 
     async def workspace_stream_chat(self, slug: str, request: Dict[str, Any]) -> StreamingResponse:
         """POST /v1/workspace/{slug}/stream-chat — 流式 workspace 聊天。
@@ -236,7 +240,7 @@ class AnythingLLMService:
         from backend.api.routers import anythingllm as anythingllm_router
 
         payload = anythingllm_router.WorkspaceChatRequest(**request)
-        return await anythingllm_router.workspace_stream_chat(slug, payload, authorization=None)
+        return await anythingllm_router._impl_workspace_stream_chat(slug, payload, authorization=None)
 
     async def workspace_chats(self, slug: str) -> Dict[str, Any]:
         """GET /v1/workspace/{slug}/chats — 获取聊天历史。
@@ -252,4 +256,4 @@ class AnythingLLMService:
         """
         from backend.api.routers import anythingllm as anythingllm_router
 
-        return await anythingllm_router.workspace_chats(slug, authorization=None)
+        return await anythingllm_router._impl_workspace_chats(slug, authorization=None)

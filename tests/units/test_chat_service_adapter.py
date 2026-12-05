@@ -9,6 +9,11 @@
    委托调用参数、以及在只取首块时上游未被预取（不缓冲），关闭时上游被确定性关闭。
 3. ``get_chat_history`` 委托核心层 ``ContextManager.get_messages``，断言入参与返回值。
 
+E2-A4 后的委托目标：4 个聊天方法的委托对象由「路由同名 endpoint」切换为「路由实现体
+``_impl_*``」（endpoint 已改为薄封装并反向委托适配层，直接委托 endpoint 会无限递归）。
+本测试的 monkeypatch 目标因此统一为 ``_impl_*``，对外断言（请求模型字段、逐块透传、
+不缓冲、aclose 传播）保持原样。
+
 约束：不修改 router、public/、.trae/。
 """
 
@@ -147,7 +152,12 @@ class _FakeStreamResponse:
 
 @pytest.fixture
 def patched_router(monkeypatch):
-    """把路由层 3 个流式 handler 替换为 fake，记录收到的请求与返回的响应。"""
+    """把路由层 3 个流式实现体 ``_impl_*`` 替换为 fake，记录收到的请求与返回的响应。
+
+    E2-A4：委托目标已从 endpoint（``chat_router.stream_chat`` 等薄封装）切换为
+    实现体（``chat_router._impl_stream_chat`` 等）；若仍打补丁到 endpoint，适配层
+    会经薄封装回到本适配层形成递归，本测试将直接失败而非静默通过。
+    """
     import backend.api.routers.chat as chat_router
 
     captured: Dict[str, Dict[str, Any]] = {}
@@ -161,7 +171,11 @@ def patched_router(monkeypatch):
         return _handler
 
     for handler_name in _STREAM_METHODS:
-        monkeypatch.setattr(chat_router, handler_name, _make_handler(handler_name))
+        impl_name = f"_impl_{handler_name}"
+        assert hasattr(chat_router, impl_name), (
+            f"路由缺少实现体 {impl_name}（E2-A4 收口被回退？）"
+        )
+        monkeypatch.setattr(chat_router, impl_name, _make_handler(handler_name))
 
     return captured
 
@@ -264,7 +278,11 @@ async def test_stream_body_rejects_response_without_body_iterator():
 
 
 class _FakeContextManager:
-    """记录 get_messages 入参的假上下文管理器（不碰真实会话数据）。"""
+    """记录 get_messages 入参的假上下文管理器（不碰真实会话数据）。
+
+    只实现 ``get_messages``，不提供 ``get_session``——用于覆盖「上下文层没有可靠
+    会话存在性判断」的降级路径。
+    """
 
     def __init__(self, messages: List[Dict[str, Any]]):
         self._messages = messages
@@ -275,6 +293,19 @@ class _FakeContextManager:
     ) -> List[Dict[str, Any]]:
         self.calls.append({"session_id": session_id, "limit": limit})
         return self._messages
+
+
+class _FakeContextManagerWithSessions(_FakeContextManager):
+    """额外提供 ``get_session``（与真实 ContextManager 同签名）的替身。"""
+
+    def __init__(self, messages: List[Dict[str, Any]], sessions: Dict[str, Dict[str, Any]]):
+        super().__init__(messages)
+        self._sessions = sessions
+        self.session_calls: List[str] = []
+
+    def get_session(self, session_id: str):
+        self.session_calls.append(session_id)
+        return self._sessions.get(session_id)
 
 
 @pytest.fixture
@@ -310,13 +341,67 @@ async def test_get_chat_history_uses_contract_default_limit(patched_context_mana
     assert patched_context_manager.calls == [{"session_id": "session-2", "limit": 50}]
 
 
+@pytest.fixture
+def patched_context_manager_with_sessions(monkeypatch):
+    """提供 ``get_session`` 的上下文替身：会话存在性由 sessions 字典决定。"""
+    messages = [{"role": "user", "content": "你好"}]
+    fake = _FakeContextManagerWithSessions(
+        messages, sessions={"session-ok": {"id": "session-ok"}}
+    )
+    import backend.dependencies as deps
+
+    monkeypatch.setattr(deps, "get_context_manager", lambda: fake)
+    return fake
+
+
+async def test_get_chat_history_returns_messages_when_session_exists(
+    patched_context_manager_with_sessions
+):
+    """有可靠判断且会话存在 → 原样返回消息列表，不抛 SessionNotFoundError。"""
+    from backend.api.services.chat_service import ChatService
+
+    result = await ChatService().get_chat_history("session-ok", limit=10)
+
+    assert result == patched_context_manager_with_sessions._messages
+    assert patched_context_manager_with_sessions.session_calls == ["session-ok"]
+
+
+async def test_get_chat_history_raises_session_not_found(
+    patched_context_manager_with_sessions,
+):
+    """E2-A3：有可靠判断且会话不存在 → 契约声明的 SessionNotFoundError。"""
+    from backend.api.services.chat_service import ChatService
+    from backend.core.exceptions import SessionNotFoundError
+
+    with pytest.raises(SessionNotFoundError) as exc_info:
+        await ChatService().get_chat_history("session-missing", limit=10)
+
+    assert exc_info.value.error_code == "SESSION_NOT_FOUND"
+    assert exc_info.value.http_status == 404
+    assert exc_info.value.details["session_id"] == "session-missing"
+
+
+async def test_get_chat_history_without_existence_api_returns_messages(
+    patched_context_manager,
+):
+    """无可靠存在性判断时保持返回消息列表——不得用空列表推断会话不存在。"""
+    from backend.api.services.chat_service import ChatService
+
+    empty_history_manager = patched_context_manager
+    empty_history_manager._messages = []
+
+    result = await ChatService().get_chat_history("session-unknown")
+
+    assert result == [], "无可靠判断时返回核心层结果（可能是空列表）而不是抛异常"
+
+
 # --------------------------------------------------------------------------- #
 # 4. chat 委托与异常透传
 # --------------------------------------------------------------------------- #
 
 
-async def test_chat_delegates_to_router_handler(monkeypatch):
-    """非流式 chat 委托路由 handler，参数与返回值形状与契约一致。"""
+async def test_chat_delegates_to_router_impl(monkeypatch):
+    """非流式 chat 委托路由实现体 ``_impl_chat``，参数与返回值形状与契约一致。"""
     import backend.api.routers.chat as chat_router
 
     from backend.core.exceptions import LLMError  # noqa: F401 - 仅用于本模块异常可用性
@@ -333,7 +418,8 @@ async def test_chat_delegates_to_router_handler(monkeypatch):
             "tokens_used": 12,
         }
 
-    monkeypatch.setattr(chat_router, "chat", _fake_chat)
+    # E2-A4：委托目标是实现体而非 endpoint（endpoint 已薄封装并反向委托本层）
+    monkeypatch.setattr(chat_router, "_impl_chat", _fake_chat)
 
     result = await ChatService().chat("你好", agent_id="a1", stream=False, images=["img"])
 
@@ -350,7 +436,7 @@ async def test_chat_delegates_to_router_handler(monkeypatch):
 
 
 async def test_chat_reraises_underlying_llm_error(monkeypatch):
-    """路由把底层异常包成 HTTPException(500) 后，适配层恢复原始 LLMError 继续上抛。"""
+    """实现体把底层异常包成 HTTPException(500) 后，适配层恢复原始 LLMError 继续上抛。"""
     from fastapi import HTTPException
 
     import backend.api.routers.chat as chat_router
@@ -364,7 +450,7 @@ async def test_chat_reraises_underlying_llm_error(monkeypatch):
         except LLMError as exc:
             raise HTTPException(status_code=500, detail="模型调用失败") from exc
 
-    monkeypatch.setattr(chat_router, "chat", _fake_chat)
+    monkeypatch.setattr(chat_router, "_impl_chat", _fake_chat)
 
     with pytest.raises(LLMError):
         await ChatService().chat("你好")
@@ -381,9 +467,35 @@ async def test_chat_keeps_plain_http_exception(monkeypatch):
     async def _fake_chat(request):
         raise HTTPException(status_code=404, detail="Agent 'nope' 不存在")
 
-    monkeypatch.setattr(chat_router, "chat", _fake_chat)
+    monkeypatch.setattr(chat_router, "_impl_chat", _fake_chat)
 
     with pytest.raises(HTTPException) as exc_info:
         await ChatService().chat("你好", agent_id="nope")
 
     assert exc_info.value.status_code == 404
+
+
+async def test_summary_agent_stream_chat_passes_target_session_id(patched_router):
+    """摘要助手扩展字段 target_session_id 经关键字传参到达请求模型（上下文替换不被丢）。"""
+    from backend.api.services.chat_service import ChatService
+
+    chunks = [
+        chunk
+        async for chunk in ChatService().summary_agent_stream_chat(
+            "整理一下", target_session_id="sess-1"
+        )
+    ]
+
+    assert chunks == _CHUNKS
+    request = patched_router["summary_agent_stream_chat"]["request"]
+    assert request.message == "整理一下"
+    assert request.target_session_id == "sess-1"
+
+
+async def test_summary_agent_stream_chat_target_session_id_defaults_to_none(patched_router):
+    """不传扩展字段时 target_session_id 为 None，行为与契约一致。"""
+    from backend.api.services.chat_service import ChatService
+
+    await anext(ChatService().summary_agent_stream_chat("整理一下"))
+
+    assert patched_router["summary_agent_stream_chat"]["request"].target_session_id is None

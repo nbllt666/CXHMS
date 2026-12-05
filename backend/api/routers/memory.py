@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
@@ -15,7 +15,10 @@ class MemoryCreateRequest(BaseModel):
     """创建记忆请求"""
 
     content: str
-    type: str = "long_term"
+    # 与 public/schema/memory.json 的 type enum 对齐（契约 1.3.1）：未知值在 422 阶段拒绝
+    type: Literal[
+        "permanent", "long_term", "short_term", "diary", "conversation_summary"
+    ] = "long_term"
     importance: int = Field(default=3, ge=1, le=5)
     tags: List[str] = []
     metadata: Dict = {}

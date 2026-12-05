@@ -37,7 +37,7 @@ prohibitions:
 
 ```yaml
 binding_rules:
-  - 模块间仅允许依赖 public/ 下的契约（当前 public/ 契约已冻结至 v1.3.0，2026-11-01）。
+  - 模块间仅允许依赖 public/ 下的契约（当前 public/ 契约已冻结至 v1.3.1，2026-11-29）。
   - 所有数据读写必须通过公共契约校验。
   - 所有对外接口必须严格匹配契约定义的签名、参数、返回值、异常。
   - 所有配置加载自动补充缺失字段（auto_fill）。
@@ -60,7 +60,7 @@ CXHMS (晨曦人格化记忆系统, CX-O History & Memory Service) 是基于 Fas
 - **前端**: React 18 + TypeScript / Vite 6 / Zustand + React Query / Tailwind CSS
 - **AI 与向量**: vLLM (默认主模型) / Ollama / OpenAI / Anthropic / DeepSeek；Weaviate (默认) / Chroma / Milvus Lite / Qdrant；MCP / CXFC 协议
 - **协议**: ACP (Agent Communication Protocol) — UDP 9999/9998；CXFC 插件协议
-- **Per-Agent 资源隔离**（v3.1.0 新增）: 每个 agent 独立 Weaviate collection（`CXHMSMemory_{agent_id}`，懒创建）+ 独立 SQLite 图数据库（`data/graph_{agent_id}.db`，懒加载）；agent 删除时自动清理。`agent_id="default"` 时回退到 `CXHMSMemory` collection 与 `data/graph.db`（向后兼容）。
+- **Per-Agent 资源隔离**（v3.1.0 新增，2026-12-05 扩展至四向量后端）: 每个 agent 独立向量 collection（Weaviate `CXHMSMemory_{agent_id}`；Chroma / Milvus Lite / Qdrant 为 `memory_vectors_{agent_id}`，均懒创建）+ 独立 SQLite 图数据库（`data/graph_{agent_id}.db`，懒加载）+ 独立记忆表 + 独立知识库；**agent 删除时统一清理四类资源**（`_cleanup_agent_resources` → 图库 / 向量集合 / 记忆表 / 知识库）。`agent_id="default"` 时回退历史集合与 `data/graph.db`（向后兼容，历史集合禁删）。
 
 ### 2.2 目录结构与模块边界
 
@@ -107,7 +107,7 @@ Project_Root (c:\CXHMS):
   - 摘要/记忆副模型: Ollama `qwen3-vl:8b`（默认禁用，`model_defaults.summary: main` / `model_defaults.memory: main` 回退主模型）
   - 后端 API: 0.0.0.0:8001（Swagger / ReDoc 同端口）
   - 前端开发服务器: 3000
-  - 控制服务: 8765
+  - 控制服务: 8765 —— **代码中未实现**（`backend/control_service.py` 不存在；`frontend/src/api/client.ts` 对 control 接口直接抛 `Control service removed`）。该端口目前仅被 `scripts/real_sim/dashboard`（模拟长跑面板）在运行时占用，与控制服务无关
   - RADIX-Lite 蒸馏服务: 8011（`public/config_template/radix_config.json`）
   - 向量后端: Weaviate @ 8090 (HTTP) / 50061 (gRPC)，`hybrid_search_enabled: false`
   - ACP 发现: UDP 9999 / 广播 9998
@@ -115,7 +115,7 @@ Project_Root (c:\CXHMS):
   - `context.max_summaries_in_context: 10`
   - `cxfc.enabled: true`、`graph.enabled: true`
   - `memory.decay_rate: 0.1`、`memory.decay_interval_days: 7`、`memory.reactivation_boost: 0.2`、`memory.dedup_threshold: 0.85`
-- **三层契约版本**: v1.3.0（2026-11-01）— 17 schema + 14 .pyi + 6 config + 13 pre_generated_mock（含包 `__init__.py`）。变更日志见 `public/schema/CHANGELOG.md`
+- **三层契约版本**: v1.3.1（2026-11-29）— 17 schema + 14 .pyi + 6 config + 13 pre_generated_mock（含包 `__init__.py`）。1.3.1 含两项 PATCH：`memory.json` 的 `type` enum 扩为 5 值、`emotion_score` 取消上限。变更日志见 `public/schema/CHANGELOG.md`
 - **配置孤儿注意**: default.yaml 中的 `llm_params`、`agent`、`security`、`monitoring`、`tools` 配置节未被 CXHMSConfig 加载到运行时配置对象，仅作参考。
 - **Docker 端口例外**: Dockerfile 与 docker-compose 沿用 8000 端口（Docker 部署上下文），不视为与 default.yaml 冲突。
 
@@ -149,12 +149,13 @@ logging:
 2. **RADIX-Lite 单元测试**: pytest，位于 `tests/contract/`（262 passed：contract 105 + distillation 50 + decision 55 + multimodal 28 + template 24）
 3. **契约测试**: pytest，位于 `public/test_cases/` + `tests/contracts/`（437 passed，含 RADIX-Lite 6 类 locator 扩展 +156）
 4. **E2E 测试**: pytest，位于 `tests/e2e/`（37 passed，含 `test_radix_task6_integration.py`）
-5. **前端测试**: Vitest + React Testing Library，位于 `frontend/src`（19 文件 / 299 项）
+5. **前端测试**: Vitest + React Testing Library，位于 `frontend/src`（22 文件 / 325 项）
 6. **Playwright E2E**: 位于 `frontend/e2e/`（2 文件）
 7. **LLM E2E 测试**: 8 文件，验证 LLM 集成完整性
 8. **统一运行器**: `run_tests.py` 提供统一入口，支持覆盖率报告
 9. **测试合计**: 1489 passed（753 + 262 + 437 + 37）— 2026-07-17 历史统计
 10. **最近一次验证（2026-11-08，模块11 交付）**: `tests/contract + tests/contracts + tests/units` **1093 passed / 0 skipped**；`tests/e2e` **50 passed / 12 skipped**（vLLM 不可用）；前端 vitest **325 passed（22 文件）**；知识库媒体正向 **21 passed**（真实 ffmpeg + ASR）；项目级 `npm run lint` **0 error / 0 warning**
+11. **最近一次验证（2026-12-05，非安全挂账清理批次）**: `tests/units + tests/simulation + tests/contracts + tests/contract` **2009 passed / 1 skipped**（skip 为 `save_memory` 工具未注册的既有场景）；接口契约 `test_interface_stub.py` **481 passed**；前端 vitest **325 passed（22 文件）**；`npx tsc --noEmit` 通过
 
 - 代码产出后必须自主运行测试套件，结果记录于 `.trae/documents/` 或 note。
 - 前端变更必须通过 s0402 三重闸门（单测、E2E、Mock 回归）。
@@ -174,11 +175,12 @@ logging:
 - **数据与安全**: JSON 主力存储；API Key 仅存本地 `config.json`（模板隔离）；MD5 内容指纹防重复。
 - **三段交接**: 所有工程交接锚点（spec 三件套 / note / .trae/documents/）必须显式包含 (1) 工程过程、(2) 交接状态（三值：已闭合/未闭合/当前不可判定）、(3) 最终结果。
 
-### 2.9 当前项目状态（更新至 2026-11-08）
+### 2.9 当前项目状态（更新至 2026-12-05）
 
 - 后端与前端已实现核心功能（记忆管理、对话、ACP、工具系统、图数据库、CXFC、WebSocket、备份恢复、插件管理等）。
 - AC 范式 v6 基础设施已部署（`.trae/rules/`、`.trae/skills/`、GN-004、Pipeline）。
-- **三层契约版本 v1.3.0**（2026-11-01）— `public/` 已填充 17 schema + 14 .pyi + 6 config + 13 pre_generated_mock，新增模块11 知识库契约。
+- **三层契约版本 v1.3.1**（2026-11-29）— `public/` 已填充 17 schema + 14 .pyi + 6 config + 13 pre_generated_mock；1.3.1 含 `memory.json` 两项 PATCH（`type` enum 5 值、`emotion_score` 取消上限）。
+- **2026-12-05 非安全挂账清理批次**（详见 `.trae/documents/20261205_模块1_清理非安全挂账项.md`）：四向量后端统一继承 `VectorStoreBase` 并支持 `delete_agent_collection`（default 禁删）；`sync_with_sqlite` 覆盖全部已注册 agent；向量 API 四端点支持 `agent_id`；六个服务适配层语义归一（列表折叠 / 404→None / 异常映射）；`agents` / `tools` / `chat` / `graph` / `anythingllm` 路由已收口为 `endpoint → service → _impl_*`；`POST /api/memories` 的 `type` 改为 `Literal` 五值。
 - **12 个业务模块**已就位：模块0_全局调度面板 ~ 模块11_独立知识库，其中模块7-10 为 RADIX-Lite v1.2.0 新增，模块11 为独立知识库。
 - **模块11 独立知识库已闭合**（spec `add-standalone-knowledge-base`，2026-11-08）：
   - per-agent 隔离：`data/knowledge_{safe}.db`、`data/knowledge_files/{safe}/`、向量 collection `CXHMSKnowledge_{safe}`；`default` 回退主库/主 collection。

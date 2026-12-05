@@ -15,6 +15,8 @@
     5. 插入失败回填写回同一作用域集合（不回填到 default）。
     6. ``get_collection_info`` / ``clear_collection`` 走作用域集合。
     7. search 不追加 ``agent_id`` 元数据过滤（``where`` 仅为 memory_type 服务）。
+    8. ``ChromaVectorStore`` 继承 ``VectorStoreBase``；``delete_agent_collection`` 拒绝
+       default、删除作用域集合并清理句柄缓存、异常时返回 False。
 
 设计原则：
     - 全部使用 ``unittest.mock`` 伪造，**绝不连接真实 chromadb**。
@@ -348,3 +350,63 @@ def test_clear_default_collection_keeps_history_behavior():
 
     client.delete_collection.assert_called_once_with(name="memory_vectors")
     assert store._collection is rebuilt
+
+
+# --------------------------------------------------------------------------- #
+# 7: 继承契约 + delete_agent_collection（agent 生命周期清理）
+# --------------------------------------------------------------------------- #
+
+
+def test_chroma_store_inherits_vector_store_base():
+    """契约：``ChromaVectorStore`` 必须是 ``VectorStoreBase`` 的子类。
+
+    裸实例（``object.__new__``）即可完成 isinstance 判定，不触发真实初始化。
+    """
+    from backend.core.memory.chroma_store import ChromaVectorStore
+    from backend.core.memory.vector_store import VectorStoreBase
+
+    store = object.__new__(ChromaVectorStore)
+
+    assert isinstance(store, VectorStoreBase)
+
+
+def test_delete_agent_collection_rejects_default():
+    """清理：default 为历史共享集合，禁删且不得触碰 ``delete_collection``。"""
+    store, _, _, client = _make_scoped_store()
+
+    assert store.delete_agent_collection("default") is False
+    assert store.delete_agent_collection("") is False
+    assert store.delete_agent_collection(None) is False
+    client.delete_collection.assert_not_called()
+
+
+def test_delete_agent_collection_removes_scoped_collection_and_cache():
+    """清理：删除作用域集合，并丢弃缓存中对应的过期句柄。"""
+    store, default_collection, _, client = _make_scoped_store()
+    store._agent_collections["memory_vectors_agent_b"] = MagicMock()  # 待失效句柄
+
+    assert store.delete_agent_collection("agent-b") is True
+
+    client.delete_collection.assert_called_once_with(name="memory_vectors_agent_b")
+    assert "memory_vectors_agent_b" not in store._agent_collections
+    assert store._collection is default_collection, "清理 agent 集合不得影响 default 句柄"
+
+
+def test_delete_agent_collection_returns_false_on_error():
+    """清理：底层删除抛异常时只返回 False，不向调用方冒泡。"""
+    store, _, _, client = _make_scoped_store()
+    client.delete_collection.side_effect = RuntimeError("模拟删除失败")
+    store._agent_collections["memory_vectors_agent_b"] = MagicMock()
+
+    assert store.delete_agent_collection("agent-b") is False
+    # 删除失败意味着集合仍存在，缓存不应被误清
+    assert "memory_vectors_agent_b" in store._agent_collections
+
+
+def test_delete_agent_collection_returns_false_without_client():
+    """清理：客户端不可用时直接返回 False。"""
+    store, _, _, client = _make_scoped_store()
+    store._client = None
+
+    assert store.delete_agent_collection("agent-b") is False
+    client.delete_collection.assert_not_called()

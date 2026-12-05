@@ -4,11 +4,15 @@
     - 契约：``public/interface_stub/graph_service.pyi``（只读）
     - 实现：``backend/api/services/graph_service.py``
 
-覆盖两类断言：
+覆盖三类断言：
     1. **签名一致性**（ast 静态解析）：方法集合、参数名列表、默认值个数、async 属性、
-       返回注解与契约逐字一致；适配层不引入 ``fastapi.Query``、不走 FastAPI 依赖注入。
-    2. **委托正确性**（fake 驱动）：monkeypatch ``_get_graph_database`` 与目标 handler 为
-       AsyncMock，断言传入的图实例、agent_id 与请求模型字段正确。
+       返回注解与契约逐字一致；适配层不引入 ``fastapi``、不走 FastAPI 依赖注入。
+    2. **委托正确性**（fake 驱动）：monkeypatch ``_get_graph_database`` 与目标实现体
+       ``_impl_*`` 为 AsyncMock，断言传入的图实例、agent_id 与请求模型字段正确
+       （E2-A4：适配层委托路由内的 ``_impl_*``，而非同名 endpoint，避免无限递归）。
+    3. **E2-A2 语义归一**：不存在/不可达（仅 404）→ ``None``；``traverse_*`` 返回
+       ``{nodes, edges, visited_count}`` 且边只取两端都在节点集合内的真实边；
+       ``semantic_search`` 映射为 ``[{node, score}]``。
 
 约束：
     - 不连真实 SQLite 图库，不触碰 ``data/graph*.db``；
@@ -253,7 +257,7 @@ def _patch_graph_database(monkeypatch, graph_router, sentinel):
 
 
 class TestDelegation:
-    """至少覆盖 2 个方法的委托链路：get_node 与 traverse_bfs。"""
+    """委托链路：get_node / traverse_* / create_node / delete_node / semantic_search。"""
 
     async def test_get_node_delegates_with_agent_id_and_graph(self, monkeypatch, graph_router):
         """get_node 委托：graph 实例、agent_id、node_id 全部正确传入，返回值折叠为 dict。"""
@@ -265,7 +269,7 @@ class TestDelegation:
         agent_calls = _patch_graph_database(monkeypatch, graph_router, sentinel)
 
         handler = AsyncMock(return_value=_FakeNode({"id": "n1", "type": "person"}))
-        monkeypatch.setattr(graph_router, "get_node", handler)
+        monkeypatch.setattr(graph_router, "_impl_get_node", handler)
 
         result = await GraphService().get_node("n1", agent_id="agent_7")
 
@@ -277,8 +281,81 @@ class TestDelegation:
         )
         assert result == {"id": "n1", "type": "person"}, "返回值应折叠为 dict"
 
-    async def test_traverse_bfs_delegates_with_request_model(self, monkeypatch, graph_router):
-        """traverse_bfs 委托：扁平参数被折叠为 TraversalBFSRequest 且字段正确。"""
+    async def test_traverse_bfs_returns_contract_shape(self, monkeypatch, graph_router):
+        """E2-A2：traverse_bfs 直接调核心遍历 API，返回 {nodes, edges, visited_count}。"""
+        from backend.api.services.graph_service import GraphService
+
+        fake_graph = _FakeGraph(
+            nodes=[
+                _FakeNode({"id": "n1", "type": "person"}),
+                _FakeNode({"id": "n2", "type": "person"}),
+            ],
+            edges={
+                "n1": [
+                    {"id": "e1", "source_id": "n1", "target_id": "n2", "relation_type": "knows"},
+                    # 端点不在遍历集合内 → 必须被过滤掉，不得凭空进入结果
+                    {"id": "e9", "source_id": "n1", "target_id": "n9", "relation_type": "knows"},
+                ],
+                "n2": [],
+            },
+        )
+        agent_calls = _patch_graph_database(monkeypatch, graph_router, fake_graph)
+
+        result = await GraphService().traverse_bfs(
+            "n1", max_depth=3, node_type_filter="person", agent_id="agent_7"
+        )
+
+        assert agent_calls == ["agent_7"], "应按 agent_id 解析图库实例"
+        assert fake_graph.traversal.calls == [
+            {
+                "method": "bfs_traverse",
+                "start_id": "n1",
+                "max_depth": 3,
+                "node_type_filter": "person",
+                "agent_id": "agent_7",
+            }
+        ], "应直接调用核心层遍历 API，参数与契约入参一致"
+        assert result["nodes"] == [
+            {"id": "n1", "type": "person"},
+            {"id": "n2", "type": "person"},
+        ]
+        assert result["edges"] == [
+            {"id": "e1", "source_id": "n1", "target_id": "n2", "relation_type": "knows"}
+        ], "只保留两端都在节点集合内的真实边"
+        assert result["visited_count"] == 2
+
+    async def test_traverse_dfs_returns_contract_shape(self, monkeypatch, graph_router):
+        """E2-A2：traverse_dfs 同构，调用 dfs_traverse 并补 edges/visited_count。"""
+        from backend.api.services.graph_service import GraphService
+
+        fake_graph = _FakeGraph(
+            nodes=[_FakeNode({"id": "n1", "type": "person"})],
+            edges={"n1": [{"id": "e1", "source_id": "n1", "target_id": "n1"}]},
+        )
+        _patch_graph_database(monkeypatch, graph_router, fake_graph)
+
+        result = await GraphService().traverse_dfs("n1", agent_id="agent_7")
+
+        assert fake_graph.traversal.calls[0]["method"] == "dfs_traverse"
+        assert fake_graph.traversal.calls[0]["max_depth"] == 10
+        assert result["nodes"] == [{"id": "n1", "type": "person"}]
+        assert result["edges"] == [{"id": "e1", "source_id": "n1", "target_id": "n1"}]
+        assert result["visited_count"] == 1
+
+    async def test_traverse_empty_result_has_no_edges(self, monkeypatch, graph_router):
+        """空遍历结果不得产出任何边（visited_count=0）。"""
+        from backend.api.services.graph_service import GraphService
+
+        fake_graph = _FakeGraph(nodes=[], edges={})
+        _patch_graph_database(monkeypatch, graph_router, fake_graph)
+
+        result = await GraphService().traverse_bfs("missing")
+
+        assert result == {"nodes": [], "edges": [], "visited_count": 0}
+        assert fake_graph.edges.calls == [], "空节点集合时不应触发任何查边"
+
+    async def test_semantic_search_maps_to_node_score(self, monkeypatch, graph_router):
+        """E2-A2：语义搜索条目映射为 [{node, score}]，node 保留原始条目字段。"""
         from unittest.mock import AsyncMock
 
         from backend.api.services.graph_service import GraphService
@@ -286,22 +363,24 @@ class TestDelegation:
         sentinel = object()
         _patch_graph_database(monkeypatch, graph_router, sentinel)
 
-        handler = AsyncMock(return_value={"start_id": "n1", "nodes": []})
-        monkeypatch.setattr(graph_router, "traverse_bfs", handler)
+        entry = {
+            "node_id": "n1",
+            "node_type": "person",
+            "text_content": "张三",
+            "score": 0.87,
+        }
+        handler = AsyncMock(return_value={"query": "张", "results": [entry]})
+        monkeypatch.setattr(graph_router, "_impl_semantic_search", handler)
 
-        result = await GraphService().traverse_bfs(
-            "n1", max_depth=3, node_type_filter="person", agent_id="agent_7"
-        )
+        result = await GraphService().semantic_search("张", node_type="person", limit=5)
 
-        handler.assert_awaited_once()
         model = handler.await_args.args[0]
-        assert isinstance(model, graph_router.TraversalBFSRequest), "应构造 TraversalBFSRequest"
-        assert model.start_id == "n1"
-        assert model.max_depth == 3
-        assert model.node_type_filter == "person"
-        assert model.agent_id == "agent_7"
-        assert handler.await_args.kwargs == {"graph": sentinel}
-        assert result == {"start_id": "n1", "nodes": []}
+        assert isinstance(model, graph_router.SemanticSearchRequest)
+        assert model.query == "张"
+        assert model.node_type == "person"
+        assert model.limit == 5
+        assert result == [{"node": entry, "score": 0.87}]
+        assert result[0]["node"]["node_id"] == "n1", "原始条目字段不得丢失"
 
     async def test_create_node_forces_contract_agent_id(self, monkeypatch, graph_router):
         """create_node 委托：请求体折叠为 NodeCreateRequest，agent_id 以契约参数为准。"""
@@ -313,7 +392,7 @@ class TestDelegation:
         agent_calls = _patch_graph_database(monkeypatch, graph_router, sentinel)
 
         handler = AsyncMock(return_value={"id": "n9", "type": "person"})
-        monkeypatch.setattr(graph_router, "create_node", handler)
+        monkeypatch.setattr(graph_router, "_impl_create_node", handler)
 
         result = await GraphService().create_node(
             {"type": "person", "properties": {"name": "A"}, "agent_id": "leak_scope"},
@@ -339,7 +418,7 @@ class TestDelegation:
         _patch_graph_database(monkeypatch, graph_router, sentinel)
 
         handler = AsyncMock(return_value={"status": "ok", "message": "节点 n1 已删除"})
-        monkeypatch.setattr(graph_router, "delete_node", handler)
+        monkeypatch.setattr(graph_router, "_impl_delete_node", handler)
 
         result = await GraphService().delete_node("n1", cascade=False, agent_id="agent_7")
 
@@ -353,7 +432,7 @@ class TestDelegation:
         assert result is True
 
     async def test_exception_propagates(self, monkeypatch, graph_router):
-        """handler 抛出的异常必须原样向上抛，不得被适配层吞没。"""
+        """handler 抛出的非 404 异常必须原样向上抛，不得被适配层吞没。"""
         from unittest.mock import AsyncMock
 
         from backend.api.services.graph_service import GraphService
@@ -362,10 +441,71 @@ class TestDelegation:
         _patch_graph_database(monkeypatch, graph_router, sentinel)
 
         handler = AsyncMock(side_effect=RuntimeError("db down"))
-        monkeypatch.setattr(graph_router, "get_edge", handler)
+        monkeypatch.setattr(graph_router, "_impl_get_edge", handler)
 
         with pytest.raises(RuntimeError, match="db down"):
             await GraphService().get_edge("e1")
+
+
+# --------------------------------------------------------------------------- #
+# 3. E2-A2：不存在/不可达 → None（仅 404 折叠）
+# --------------------------------------------------------------------------- #
+
+
+_NOT_FOUND_CASES = [
+    ("get_node", ("n1",), {}),
+    ("get_edge", ("e1",), {}),
+    ("update_node", ("n1", {"type": "person"}), {}),
+    ("update_edge", ("e1", {"relation_type": "knows"}), {}),
+    ("shortest_path", ("n1", "n2"), {}),
+]
+
+
+@pytest.mark.parametrize(
+    ("method_name", "args", "kwargs"), _NOT_FOUND_CASES, ids=[c[0] for c in _NOT_FOUND_CASES]
+)
+async def test_404_folds_to_none(monkeypatch, graph_router, method_name, args, kwargs):
+    """5 个 Optional 返回方法：路由 404 → None（契约「不存在/不可达返回 None」）。"""
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+
+    from backend.api.services.graph_service import GraphService
+
+    sentinel = object()
+    _patch_graph_database(monkeypatch, graph_router, sentinel)
+    monkeypatch.setattr(
+        graph_router,
+        f"_impl_{method_name}",
+        AsyncMock(side_effect=HTTPException(status_code=404, detail="不存在")),
+    )
+
+    assert await getattr(GraphService(), method_name)(*args, **kwargs) is None
+
+
+@pytest.mark.parametrize(
+    ("method_name", "args", "kwargs"), _NOT_FOUND_CASES, ids=[c[0] for c in _NOT_FOUND_CASES]
+)
+async def test_non_404_still_raises(monkeypatch, graph_router, method_name, args, kwargs):
+    """非 404（500 等真实故障）不得折叠为 None。"""
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+
+    from backend.api.services.graph_service import GraphService
+
+    sentinel = object()
+    _patch_graph_database(monkeypatch, graph_router, sentinel)
+    monkeypatch.setattr(
+        graph_router,
+        f"_impl_{method_name}",
+        AsyncMock(side_effect=HTTPException(status_code=500, detail="内部错误")),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await getattr(GraphService(), method_name)(*args, **kwargs)
+
+    assert exc_info.value.status_code == 500
 
 
 class _FakeNode:
@@ -376,3 +516,55 @@ class _FakeNode:
 
     def to_dict(self):
         return dict(self._data)
+
+
+class _FakeTraversal:
+    """核心层 TraversalManager 替身：记录调用并返回预置节点列表。"""
+
+    def __init__(self, nodes):
+        self._nodes = list(nodes)
+        self.calls = []
+
+    def bfs_traverse(self, start_id, max_depth=10, node_type_filter=None, agent_id="default"):
+        self.calls.append(
+            {
+                "method": "bfs_traverse",
+                "start_id": start_id,
+                "max_depth": max_depth,
+                "node_type_filter": node_type_filter,
+                "agent_id": agent_id,
+            }
+        )
+        return list(self._nodes)
+
+    def dfs_traverse(self, start_id, max_depth=10, node_type_filter=None, agent_id="default"):
+        self.calls.append(
+            {
+                "method": "dfs_traverse",
+                "start_id": start_id,
+                "max_depth": max_depth,
+                "node_type_filter": node_type_filter,
+                "agent_id": agent_id,
+            }
+        )
+        return list(self._nodes)
+
+
+class _FakeEdges:
+    """核心层 EdgeManager 替身：按 source_id 返回预置边列表并记录查询。"""
+
+    def __init__(self, edges_by_source):
+        self._edges = {k: list(v) for k, v in edges_by_source.items()}
+        self.calls = []
+
+    def get_outgoing(self, node_id, relation_type=None, agent_id="default"):
+        self.calls.append({"node_id": node_id, "agent_id": agent_id})
+        return list(self._edges.get(node_id, []))
+
+
+class _FakeGraph:
+    """最小图数据库替身：只暴露适配层会用到的 ``traversal`` / ``edges``。"""
+
+    def __init__(self, nodes, edges):
+        self.traversal = _FakeTraversal(nodes)
+        self.edges = _FakeEdges(edges)

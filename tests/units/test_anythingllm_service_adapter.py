@@ -11,6 +11,10 @@
    默认值来自模型而非适配层复制；另验证 ``verify_api_key`` 透传 authorization、
    路由异常原样上抛。
 
+E2-A4 起适配层的委托目标为路由模块的 ``_impl_*`` 实现体（不再调用同名 endpoint，
+否则 endpoint → service → endpoint 递归），因此本测试以 ``_impl_<name>`` 作为
+monkeypatch 目标。
+
 约束：不修改 router、public/、.trae/。
 """
 
@@ -160,7 +164,7 @@ async def test_passthrough_methods_delegate_and_return_router_payload(
 
     expected = {"workspaces": [{"id": "default", "slug": "default"}], "route": method_name}
     fake = AsyncMock(return_value=expected)
-    monkeypatch.setattr(anythingllm_router, method_name, fake)
+    monkeypatch.setattr(anythingllm_router, f"_impl_{method_name}", fake)
 
     result = await getattr(AnythingLLMService(), method_name)(*service_args)
 
@@ -175,7 +179,7 @@ async def test_verify_api_key_passes_authorization_through(monkeypatch):
     from backend.api.services.anythingllm_service import AnythingLLMService
 
     fake = AsyncMock(return_value=None)
-    monkeypatch.setattr(anythingllm_router, "verify_api_key", fake)
+    monkeypatch.setattr(anythingllm_router, "_impl_verify_api_key", fake)
 
     service = AnythingLLMService()
     assert await service.verify_api_key("Bearer token-1") is None
@@ -237,7 +241,7 @@ async def test_dict_request_methods_build_pydantic_model(
     model_cls = getattr(anythingllm_router, _DICT_REQUEST_MODELS[method_name])
     expected = {"id": "x", "route": method_name}
     fake = AsyncMock(return_value=expected)
-    monkeypatch.setattr(anythingllm_router, method_name, fake)
+    monkeypatch.setattr(anythingllm_router, f"_impl_{method_name}", fake)
 
     result = await getattr(AnythingLLMService(), method_name)(*service_args, request_body)
 
@@ -260,7 +264,7 @@ async def test_router_http_exception_propagates_unchanged(monkeypatch):
     from backend.api.services.anythingllm_service import AnythingLLMService
 
     fake = AsyncMock(side_effect=HTTPException(status_code=404, detail="Workspace 'nope' 不存在"))
-    monkeypatch.setattr(anythingllm_router, "get_workspace", fake)
+    monkeypatch.setattr(anythingllm_router, "_impl_get_workspace", fake)
 
     with pytest.raises(HTTPException) as exc_info:
         await AnythingLLMService().get_workspace("nope")
@@ -278,7 +282,7 @@ async def test_missing_required_field_raises_validation_error(monkeypatch):
     from backend.api.services.anythingllm_service import AnythingLLMService
 
     fake = AsyncMock(return_value={"workspace": {}})
-    monkeypatch.setattr(anythingllm_router, "create_workspace", fake)
+    monkeypatch.setattr(anythingllm_router, "_impl_create_workspace", fake)
 
     with pytest.raises(ValidationError):
         await AnythingLLMService().create_workspace({})
